@@ -41,7 +41,19 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Persist Consistent Signing Keystore (Enables In-Place Updates)
+      - name: Restore Permanent Keystore from Secrets (If Configured)
+        env:
+          KEYSTORE_B64: ${{ secrets.NOVA_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/nova-release.jks"
+            echo "NOVA_KEYSTORE_PATH=$RUNNER_TEMP/nova-release.jks" >> "$GITHUB_ENV"
+            echo "Permanent keystore loaded from GitHub Secrets."
+          else
+            echo "No NOVA_KEYSTORE_BASE64 secret found; using cached debug keystore."
+          fi
+
+      - name: Persist Fallback Debug Keystore (7-Day Cache)
         uses: actions/cache@v4
         with:
           path: ~/.android/debug.keystore
@@ -53,21 +65,25 @@ jobs:
           gradle-version: '8.7'
           cache-read-only: false
 
-      - name: Build Debug APK
+      - name: Build APK
+        env:
+          NOVA_KEYSTORE_PASSWORD: ${{ secrets.NOVA_KEYSTORE_PASSWORD }}
+          NOVA_KEY_ALIAS: ${{ secrets.NOVA_KEY_ALIAS }}
+          NOVA_KEY_PASSWORD: ${{ secrets.NOVA_KEY_PASSWORD }}
         run: |
           gradle assembleDebug --no-daemon
-          cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/NOVA-Browser-v4.8.apk
+          cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/NOVA-Browser-v4.9.apk
 
       - name: Upload Compiled APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: Nova-Browser-Debug-APK
-          path: app/build/outputs/apk/debug/NOVA-Browser-v4.8.apk
+          path: app/build/outputs/apk/debug/NOVA-Browser-v4.9.apk
 
       - name: Publish APK to GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v4.8.${{ github.run_number }}
-          name: "NOVA Browser v4.8 (Build #${{ github.run_number }})"
-          body: "NOVA Browser v4.8 — Minimal Studio Edition by Shah Alam Laskar. Tap NOVA-Browser-v4.8.apk below under Assets to download."
-          files: app/build/outputs/apk/debug/NOVA-Browser-v4.8.apk
+          tag_name: v4.9.${{ github.run_number }}
+          name: "NOVA Browser v4.9 (Build #${{ github.run_number }})"
+          body: "NOVA Browser v4.9 — Upgraded Temp Mail UI, 3-Engine Failover & Permanent Signing Support. Tap NOVA-Browser-v4.9.apk below under Assets."
+          files: app/build/outputs/apk/debug/NOVA-Browser-v4.9.apk
