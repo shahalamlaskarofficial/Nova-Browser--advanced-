@@ -1,6 +1,7 @@
 package com.nova.browser;
 
 import android.Manifest;
+import android.animation.ObjectAnimator;
 import android.animation.ValueAnimator;
 import android.app.AlertDialog;
 import android.app.Dialog;
@@ -24,7 +25,9 @@ import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
+import android.graphics.RadialGradient;
 import android.graphics.RectF;
+import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
@@ -45,6 +48,7 @@ import android.text.Html;
 import android.text.TextUtils;
 import android.text.TextWatcher;
 import android.util.Base64;
+import android.view.Choreographer;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
@@ -129,7 +133,7 @@ public class MainActivity extends AppCompatActivity {
     private static final String DEV_NAME = BrandConfig.DEV_NAME;
     private static final String DEV_EMAIL = BrandConfig.DEV_EMAIL;
     private static final String DEV_GITHUB = BrandConfig.GITHUB_PROFILE_URL;
-    private static final String APP_VERSION = "5.3";
+    private static final String APP_VERSION = "5.4";
     private static final int MAX_SYNCED_DOMAINS = 550000; // Up to 5.5 Lakh domains (0 MB JVM Heap via mmap!)
     private static final int MAX_HOST_CACHE = 320;        // Tight low-RAM cache
     private static final int MAX_ICON_CACHE = 32;
@@ -828,10 +832,12 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    private FrameLayout webContainer, fullscreenVideoContainer, tabSwitcherOverlay, updateBubbleContainer, wateryEffectContainer;
-    private WateryBlurEffectView wateryEffectView;
-    private boolean isWateryTransitionsEnabled = false;
-    private Runnable wateryDemoRunnable = null;
+    private FrameLayout webContainer, fullscreenVideoContainer, tabSwitcherOverlay, updateBubbleContainer, onboardingOverlay;
+    private NovaOrbitalLogoView activeOrbitalView = null;
+    private long launchStartNs = 0L;
+    private volatile long firstFrameMs = 0L;
+    private String cachedHomeHtmlKey = "";
+    private String cachedHomeHtml = null;
     private final AtomicInteger suggestSeq = new AtomicInteger(0);
     private EditText etUrl, etFind;
     private ProgressBar progressBar;
@@ -1061,6 +1067,7 @@ public class MainActivity extends AppCompatActivity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        launchStartNs = System.nanoTime();
         getWindow().setBackgroundDrawable(new ColorDrawable(Color.parseColor("#0B0C0E")));
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
@@ -1079,7 +1086,6 @@ public class MainActivity extends AppCompatActivity {
         isUrlTrackerStrip = prefs.getBoolean("url_tracker_strip", true);
         isFingerprintProtect = prefs.getBoolean("fingerprint_protect", shieldMode == SHIELD_MODE_EXTREME);
         isForceDarkWeb = prefs.getBoolean("force_dark_web", false);
-        isWateryTransitionsEnabled = prefs.getBoolean("watery_transitions", false);
         isBatterySaver = prefs.getBoolean("battery_saver", true);
         currentTheme = prefs.getString("nova_theme_v48", THEME_OBSIDIAN);
         allowlistDomains = new HashSet<>(prefs.getStringSet("allowlist", new HashSet<>()));
@@ -1113,7 +1119,6 @@ public class MainActivity extends AppCompatActivity {
                     fileUploadCallback = null;
                 });
 
-        initCoreHashes();
 
         rootLayout = findViewById(R.id.rootLayout);
         topBar = findViewById(R.id.topBar);
@@ -1124,10 +1129,7 @@ public class MainActivity extends AppCompatActivity {
         fullscreenVideoContainer = findViewById(R.id.fullscreenVideoContainer);
         tabSwitcherOverlay = findViewById(R.id.tabSwitcherOverlay);
         updateBubbleContainer = findViewById(R.id.updateBubbleContainer);
-        wateryEffectContainer = findViewById(R.id.wateryEffectContainer);
-        wateryEffectView = new WateryBlurEffectView(this);
-        wateryEffectContainer.addView(wateryEffectView, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        onboardingOverlay = findViewById(R.id.onboardingOverlay);
         etUrl = findViewById(R.id.etUrl);
         etFind = findViewById(R.id.etFind);
         progressBar = findViewById(R.id.progressBar);
@@ -1146,19 +1148,29 @@ public class MainActivity extends AppCompatActivity {
 
         applyLiquidGlassTheme();
 
-        // Restore previous session tabs OR open incoming link from Android (WhatsApp, Gmail, etc.)
-        String incomingUrl = extractUrlFromIntent(getIntent());
-        if (!restoreSavedTabsSession()) {
-            createNewTab(incomingUrl != null ? incomingUrl : "nova://home");
-        } else if (incomingUrl != null) {
-            createNewTab(incomingUrl);
+        // Show innovative first-launch onboarding immediately on Frame 1 (0ms WebView block!)
+        final boolean needsOnboarding = !prefs.getBoolean("onboarding_v54_done", false);
+        if (needsOnboarding) {
+            showInnovativeOnboarding();
         }
 
-        uiHandler.post(() -> {
-            preloadWallpaperAsync();
+        // Start off-heap hash initialization immediately on background thread (0ms UI block)
+        BG_EXECUTOR.submit(() -> {
+            initCoreHashes();
             loadBinaryAndSyncFilterLists(false);
-            uiHandler.postDelayed(() -> checkForAppUpdate(false), 2200);
-            if (Build.VERSION.SDK_INT >= 33) {
+        });
+
+        // IGNITION COLD-START: Paint native Top Bar & Bottom Dock on Frame 1 (~10-20ms),
+        // then attach ONLY the 1 active WebView on the very next frame!
+        final String incomingUrl = extractUrlFromIntent(getIntent());
+        webContainer.post(() -> {
+            firstFrameMs = Math.max(1L, (System.nanoTime() - launchStartNs) / 1_000_000L);
+            if (!restoreSavedTabsSessionLazy(incomingUrl)) {
+                createNewTab(incomingUrl != null ? incomingUrl : "nova://home");
+            }
+            preloadWallpaperAsync();
+            uiHandler.postDelayed(() -> checkForAppUpdate(false), 2400);
+            if (Build.VERSION.SDK_INT >= 33 && !needsOnboarding) {
                 if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
                     requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 101);
                 }
@@ -1264,6 +1276,14 @@ public class MainActivity extends AppCompatActivity {
                     exitFullscreenVideo();
                     return;
                 }
+                if (onboardingOverlay != null && onboardingOverlay.getVisibility() == View.VISIBLE) {
+                    if (prefs.getBoolean("onboarding_v54_done", false)) {
+                        closeOnboardingOverlay();
+                    } else {
+                        Toast.makeText(MainActivity.this, "Complete setup & accept Terms to continue", Toast.LENGTH_SHORT).show();
+                    }
+                    return;
+                }
                 if (tabSwitcherOverlay != null && tabSwitcherOverlay.getVisibility() == View.VISIBLE) {
                     closeTabSwitcherOverlay();
                     return;
@@ -1333,20 +1353,52 @@ public class MainActivity extends AppCompatActivity {
         } catch (Exception ignored) {}
     }
 
-    private boolean restoreSavedTabsSession() {
+    private boolean restoreSavedTabsSessionLazy(String incomingUrl) {
         try {
             String raw = prefs.getString("saved_tabs_v5", "");
             if (raw.isEmpty()) return false;
             JSONArray arr = new JSONArray(raw);
             if (arr.length() == 0) return false;
-            int limit = Math.min(arr.length(), 8);
+
+            int limit = Math.min(arr.length(), 6);
             int savedIdx = prefs.getInt("saved_tab_index_v5", 0);
+            if (savedIdx < 0 || savedIdx >= limit) savedIdx = 0;
+
+            // 1. Instantly open ONLY the active tab (or incoming link) for lightning-fast startup
+            String primaryUrl = (incomingUrl != null) ? incomingUrl : arr.optString(savedIdx, "nova://home");
+            createNewTab(primaryUrl, true);
+
+            // 2. Restore any remaining saved tabs lazily after startup as sleeping/hibernated tabs (0 network load!)
+            final List<String> deferredUrls = new ArrayList<>();
             for (int i = 0; i < limit; i++) {
+                if (incomingUrl == null && i == savedIdx) continue;
                 String u = arr.optString(i, "nova://home");
-                createNewTab(u);
+                if (!"nova://home".equals(u)) deferredUrls.add(u);
             }
-            if (savedIdx >= 0 && savedIdx < tabs.size()) {
-                switchToTab(savedIdx);
+            if (!deferredUrls.isEmpty()) {
+                uiHandler.postDelayed(() -> {
+                    for (String du : deferredUrls) {
+                        if (getUsedRamMbLong() >= HARD_RAM_CEILING_MB - 2) {
+                            closedTabs.add(0, du);
+                            continue;
+                        }
+                        WebView bg = new WebView(MainActivity.this);
+                        bg.setLayoutParams(new FrameLayout.LayoutParams(
+                                FrameLayout.LayoutParams.MATCH_PARENT,
+                                FrameLayout.LayoutParams.MATCH_PARENT));
+                        setupWebView(bg);
+                        bg.onPause();
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            bg.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_WAIVED, true);
+                        }
+                        tabs.add(bg);
+                        tabHomeState.put(bg, false);
+                        hibernatedTabUrls.put(bg, du);
+                        String h = Uri.parse(du).getHost();
+                        if (h != null && !h.isEmpty()) hibernatedTabTitles.put(bg, h);
+                    }
+                    btnTabs.setText(String.valueOf(tabs.size()));
+                }, 650);
             }
             return true;
         } catch (Exception e) {
@@ -1955,28 +2007,51 @@ public class MainActivity extends AppCompatActivity {
             });
         outer.addView(card);
 
-        LinearLayout utilRow = new LinearLayout(this);
-        utilRow.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams uRowLp = new LinearLayout.LayoutParams(
+        LinearLayout utilRow1 = new LinearLayout(this);
+        utilRow1.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams uRow1Lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        uRowLp.setMargins(0, 0, 0, dp(8));
+        uRow1Lp.setMargins(0, 0, 0, dp(7));
 
-        Button btnCheckUpd = createSecondaryButton("Check Updates", IC_DOWNLOAD);
-        LinearLayout.LayoutParams u1Lp = new LinearLayout.LayoutParams(0, dp(40), 1f);
+        Button btnCheckUpd = createSecondaryButton("Updates & Notes", IC_DOWNLOAD);
+        LinearLayout.LayoutParams u1Lp = new LinearLayout.LayoutParams(0, dp(39), 1f);
         u1Lp.setMargins(0, 0, dp(7), 0);
         btnCheckUpd.setOnClickListener(v -> {
             dialog.dismiss();
             checkForAppUpdate(true);
         });
-        utilRow.addView(btnCheckUpd, u1Lp);
+        utilRow1.addView(btnCheckUpd, u1Lp);
 
-        Button btnWateryTest = createSecondaryButton("Watery FX Demo", IC_BOLT);
-        btnWateryTest.setOnClickListener(v -> {
+        Button btnTerms = createSecondaryButton("Terms & Privacy", IC_BOOK);
+        btnTerms.setOnClickListener(v -> {
             dialog.dismiss();
-            runWateryBlurDemo();
+            showTermsAndConditionsDialog(false, null);
         });
-        utilRow.addView(btnWateryTest, new LinearLayout.LayoutParams(0, dp(40), 1f));
-        outer.addView(utilRow, uRowLp);
+        utilRow1.addView(btnTerms, new LinearLayout.LayoutParams(0, dp(39), 1f));
+        outer.addView(utilRow1, uRow1Lp);
+
+        LinearLayout utilRow2 = new LinearLayout(this);
+        utilRow2.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams uRow2Lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        uRow2Lp.setMargins(0, 0, 0, dp(8));
+
+        Button btnWhatsNew = createSecondaryButton("Patch Notes", IC_BOLT);
+        LinearLayout.LayoutParams u2Lp = new LinearLayout.LayoutParams(0, dp(39), 1f);
+        u2Lp.setMargins(0, 0, dp(7), 0);
+        btnWhatsNew.setOnClickListener(v -> {
+            dialog.dismiss();
+            showCurrentVersionPatchNotesModal();
+        });
+        utilRow2.addView(btnWhatsNew, u2Lp);
+
+        Button btnOnb = createSecondaryButton("Setup Tour", IC_STAR);
+        btnOnb.setOnClickListener(v -> {
+            dialog.dismiss();
+            showInnovativeOnboarding();
+        });
+        utilRow2.addView(btnOnb, new LinearLayout.LayoutParams(0, dp(39), 1f));
+        outer.addView(utilRow2, uRow2Lp);
 
         Button btnDefault = createPrimaryButton("Set " + BrandConfig.SHORT_NAME + " as Default Browser", IC_GLOBE);
         LinearLayout.LayoutParams defLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(40));
@@ -3433,44 +3508,6 @@ public class MainActivity extends AppCompatActivity {
         wpCard.addView(btnClearWp, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(38)));
         body.addView(wpCard);
 
-        LinearLayout fxCard = createGlassCard();
-        fxCard.addView(makeSectionLabel("WATERY DIFFUSION BLUR ENGINE"));
-
-        TextView tvFxSub = new TextView(this);
-        tvFxSub.setText(wateryEffectView != null && wateryEffectView.isGpuShaderActive()
-                ? "GPU AGSL Liquid Shader Active (120Hz) • Stippled Watery Blur & Crystallize Reveal"
-                : "Fluid Frost Canvas Engine Active • Watery Blur & Crystallize Reveal");
-        tvFxSub.setTextColor(pal.textSecondary);
-        tvFxSub.setTextSize(11.8f);
-        tvFxSub.setPadding(0, 0, 0, dp(9));
-        fxCard.addView(tvFxSub);
-
-        LinearLayout fxRow = new LinearLayout(this);
-        fxRow.setOrientation(LinearLayout.HORIZONTAL);
-
-        Button btnPreviewFx = createPrimaryButton("Preview Watery FX", IC_BOLT);
-        btnPreviewFx.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams fx1Lp = new LinearLayout.LayoutParams(0, dp(39), 1f);
-        fx1Lp.setMargins(0, 0, dp(7), 0);
-        btnPreviewFx.setOnClickListener(v -> {
-            dialog.dismiss();
-            runWateryBlurDemo();
-        });
-        fxRow.addView(btnPreviewFx, fx1Lp);
-
-        Button btnToggleFx = createSecondaryButton(
-                isWateryTransitionsEnabled ? "Page FX: ON" : "Page FX: OFF", IC_CHECK);
-        btnToggleFx.setGravity(Gravity.CENTER);
-        btnToggleFx.setOnClickListener(v -> {
-            isWateryTransitionsEnabled = !isWateryTransitionsEnabled;
-            prefs.edit().putBoolean("watery_transitions", isWateryTransitionsEnabled).apply();
-            btnToggleFx.setText(isWateryTransitionsEnabled ? "Page FX: ON" : "Page FX: OFF");
-            Toast.makeText(this, "Watery Page Transitions " + (isWateryTransitionsEnabled ? "ON" : "OFF"), Toast.LENGTH_SHORT).show();
-        });
-        fxRow.addView(btnToggleFx, new LinearLayout.LayoutParams(0, dp(39), 1f));
-        fxCard.addView(fxRow);
-        body.addView(fxCard);
-
         outer.addView(sc);
         showGlassModal(dialog, outer, false);
     }
@@ -3531,6 +3568,16 @@ public class MainActivity extends AppCompatActivity {
         String formattedRules = String.format(Locale.US, "%,d", rulesCount);
 
         String customWpB64 = wallpaperLoaded ? cachedWallpaperB64 : null;
+        String cacheKey = currentTheme + "|" + searchEngineName + "|" + (customWpB64 != null ? customWpB64.hashCode() : 0);
+        if (cachedHomeHtml != null && cacheKey.equals(cachedHomeHtmlKey)) {
+            webView.loadDataWithBaseURL("https://nova.browser", cachedHomeHtml, "text/html", "UTF-8", null);
+            setUrlBarTextSilently("");
+            etUrl.setHint("Search " + searchEngineName + " or enter URL...");
+            pageBlockedCount = 0;
+            animateBarsToDp(54);
+            uiHandler.postDelayed(this::pushLiveStatsToHomeAndShield, 60);
+            return;
+        }
         String bgCss = (customWpB64 != null && !customWpB64.isEmpty())
                 ? "linear-gradient(rgba(9,10,12,0.58),rgba(9,10,12,0.74)),url('data:image/jpeg;base64," + customWpB64 + "') center/cover no-repeat fixed"
                 : pal.homeBgCss;
@@ -3596,7 +3643,10 @@ public class MainActivity extends AppCompatActivity {
             .append("<button class='qbtn glass' onclick='window.NovaShield.openTempMailPage()'>").append(svgMail).append("Temp Mail</button>")
             .append("</div></body></html>");
 
-        webView.loadDataWithBaseURL("https://nova.browser", html.toString(), "text/html", "UTF-8", null);
+        String builtHtml = html.toString();
+        cachedHomeHtmlKey = currentTheme + "|" + searchEngineName + "|" + (customWpB64 != null ? customWpB64.hashCode() : 0);
+        cachedHomeHtml = builtHtml;
+        webView.loadDataWithBaseURL("https://nova.browser", builtHtml, "text/html", "UTF-8", null);
         setUrlBarTextSilently("");
         etUrl.setHint("Search " + searchEngineName + " or enter URL...");
         pageBlockedCount = 0;
@@ -5017,10 +5067,6 @@ public class MainActivity extends AppCompatActivity {
                     if (etUrl.hasFocus()) etUrl.clearFocus();
                     isOnHomePage = home;
                     pageBlockedCount = 0;
-                    if (!home && isWateryTransitionsEnabled && wateryEffectView != null && wateryDemoRunnable == null) {
-                        wateryEffectView.setMaxBlurDp(9f);
-                        wateryEffectView.startEffect(webContainer, "Loading...");
-                    }
                     if (home) {
                         setUrlBarTextSilently("");
                         updateShieldToolbarIcon(false);
@@ -5047,9 +5093,6 @@ public class MainActivity extends AppCompatActivity {
                 if (view == getCurrentWebView()) {
                     isOnHomePage = home;
                     progressBar.setVisibility(View.GONE);
-                    if (wateryEffectView != null && wateryEffectView.isActive() && wateryDemoRunnable == null) {
-                        wateryEffectView.crystallize(null);
-                    }
                     if (home) pushLiveStatsToHomeAndShield();
                 }
                 if (!isIncognito && !home) {
@@ -5337,6 +5380,9 @@ public class MainActivity extends AppCompatActivity {
                 cachedWallpaperB64 = null;
                 wallpaperLoaded = false;
             }
+            if (!isOnHomePage) {
+                cachedHomeHtml = null;
+            }
             long now = System.currentTimeMillis();
             if (forceHard || now - lastHardGcTimeMs > 4000L) {
                 lastHardGcTimeMs = now;
@@ -5366,47 +5412,16 @@ public class MainActivity extends AppCompatActivity {
     }
 
     // =========================================================================
-    // WATERY BLUR INTERACTIVE DEMO (EXACT LIQUID DIFFUSION + CRYSTALLIZE REVEAL)
+    // 4-LAYER VERIFIED OTA UPDATER + CLICKABLE UPDATE PILL + PATCH NOTES SHEET
     // =========================================================================
 
-    private void runWateryBlurDemo() {
-        if (wateryEffectView == null || webContainer == null) return;
-        if (wateryDemoRunnable != null) {
-            uiHandler.removeCallbacks(wateryDemoRunnable);
-            wateryDemoRunnable = null;
-        }
-        wateryEffectView.setMaxBlurDp(12.5f);
-        wateryEffectView.startEffect(webContainer, "Reading your view...");
-        final int[] pct = {8};
-        wateryDemoRunnable = new Runnable() {
-            @Override
-            public void run() {
-                if (wateryEffectView == null || !wateryEffectView.isActive()) {
-                    wateryDemoRunnable = null;
-                    return;
-                }
-                int p = pct[0];
-                if (p < 35) {
-                    wateryEffectView.setProgress(p, "Reading your view");
-                } else if (p < 68) {
-                    wateryEffectView.setProgress(p, "Applying liquid diffusion");
-                } else if (p < 100) {
-                    wateryEffectView.setProgress(p, "Refining textures");
-                } else {
-                    wateryEffectView.setProgress(100, "Complete");
-                    wateryEffectView.crystallize(() -> wateryDemoRunnable = null);
-                    return;
-                }
-                pct[0] += 7;
-                uiHandler.postDelayed(this, 185);
-            }
-        };
-        uiHandler.postDelayed(wateryDemoRunnable, 240);
-    }
-
-    // =========================================================================
-    // 4-LAYER VERIFIED IN-APP OTA UPDATER (ZERO REPEAT-UPDATE LOOPS)
-    // =========================================================================
+    private static final String CURRENT_RELEASE_PATCH_NOTES =
+            "• Ignition Cold-Start Engine: Native Frame-1 launch architecture with off-thread hash init and lazy sleeping-tab restore.\n"
+            + "• Interactive 4-Step Onboarding: Animated Obsidian Orbital core, live Shield Mode picker, live Studio Palette preview, and legal acceptance.\n"
+            + "• Clickable Update Pill & Patch Notes: Tap any update notification to glide smoothly into full formatted release notes before installing.\n"
+            + "• Comprehensive Terms & Privacy: Clear, bullet-pointed Terms & Conditions protecting user privacy and defining third-party boundaries.\n"
+            + "• Hard 15 MB Off-Heap RAM Guard & 3.3L–5.5L Shield v7 rules running at 0.0 MB JVM heap overhead.\n"
+            + "• Clean Modular Architecture: Removed experimental theme blur FX for a razor-sharp daily-driver experience.";
 
     private int[] parseVersionTriplet(String raw) {
         int[] out = new int[]{0, 0, 0};
@@ -5449,21 +5464,13 @@ public class MainActivity extends AppCompatActivity {
         return "v" + APP_VERSION + (b > 0 ? " (Build #" + b + ")" : "");
     }
 
-    /**
-     * Strict 3-check version comparator:
-     *  1. Exact tag match against baked R.string.nova_build_tag -> NOT newer.
-     *  2. Exact GitHub Release ID match against last installed release -> NOT newer.
-     *  3. Semantic major.minor.build comparison against installed APP_VERSION + build number.
-     */
     private boolean isRemoteReleaseNewer(String remoteTag, long remoteReleaseId) {
         if (remoteTag == null || remoteTag.trim().isEmpty()) return false;
         String cleanRemote = remoteTag.trim();
         String installedTag = getInstalledBuildTag();
 
-        // Layer 1: Exact baked build tag match (e.g. "v5.3.75" == "v5.3.75")
         if (cleanRemote.equalsIgnoreCase(installedTag)) return false;
 
-        // Layer 2: Compare major.minor.build numerically
         int[] remote = parseVersionTriplet(cleanRemote);
         int[] local = parseVersionTriplet(APP_VERSION);
         long localBuild = getInstalledBuildNumber();
@@ -5473,11 +5480,9 @@ public class MainActivity extends AppCompatActivity {
         if (remote[2] > 0 && localBuild > 0) {
             if (remote[2] <= localBuild) return false;
         } else {
-            // Same major.minor and no newer build number
             return false;
         }
 
-        // Layer 3: Guard against re-prompting a release ID already confirmed installed on this exact versionCode
         long confirmedRelId = prefs.getLong("ota_installed_release_id", -1L);
         long confirmedCode = prefs.getLong("ota_installed_version_code", -1L);
         if (remoteReleaseId > 0 && remoteReleaseId == confirmedRelId && confirmedCode == localBuild) {
@@ -5542,10 +5547,7 @@ public class MainActivity extends AppCompatActivity {
 
                 if (apkUrl == null || apkUrl.isEmpty() || !isRemoteReleaseNewer(tagName, releaseId)) {
                     if (manualTrigger) {
-                        final String verDisplay = getInstalledVersionDisplay();
-                        uiHandler.post(() -> Toast.makeText(this,
-                                BrandConfig.APP_NAME + " " + verDisplay + " is up to date",
-                                Toast.LENGTH_LONG).show());
+                        uiHandler.post(this::showCurrentVersionPatchNotesModal);
                     }
                     return;
                 }
@@ -5558,7 +5560,7 @@ public class MainActivity extends AppCompatActivity {
                 final String fTag = tagName;
                 final long fRelId = releaseId;
                 final String fTitle = releaseName.isEmpty() ? (BrandConfig.APP_NAME + " " + tagName) : releaseName;
-                final String fNotes = notes.isEmpty() ? "Performance improvements, bug fixes, and updated filter rules." : notes;
+                final String fNotes = notes.isEmpty() ? CURRENT_RELEASE_PATCH_NOTES : notes;
                 final String fApkUrl = apkUrl;
                 final long fSize = apkSize;
 
@@ -5578,6 +5580,8 @@ public class MainActivity extends AppCompatActivity {
         updateBubbleContainer.animate()
                 .alpha(0f)
                 .translationY(dp(26))
+                .scaleX(0.95f)
+                .scaleY(0.95f)
                 .setDuration(150)
                 .setInterpolator(new DecelerateInterpolator())
                 .withEndAction(() -> {
@@ -5587,12 +5591,224 @@ public class MainActivity extends AppCompatActivity {
                 .start();
     }
 
+    /** Adds clean studio bullet points from raw GitHub release markdown/text into a container. */
+    private void populatePatchNotesList(LinearLayout container, String rawNotes, StudioPalette pal) {
+        String[] lines = (rawNotes != null ? rawNotes : "").split("\n");
+        int count = 0;
+        for (String raw : lines) {
+            String t = raw.trim();
+            if (t.isEmpty()) continue;
+            // Strip markdown heading/bullet prefixes cleanly
+            boolean isHeading = t.startsWith("#");
+            t = t.replaceFirst("^#+\\s*", "").replaceFirst("^[-*•]\\s*", "").replace("**", "").trim();
+            if (t.isEmpty()) continue;
+
+            if (isHeading) {
+                TextView tvH = new TextView(this);
+                tvH.setText(t.toUpperCase(Locale.US));
+                tvH.setTextColor(pal.textPrimary);
+                tvH.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+                tvH.setTextSize(11f);
+                tvH.setLetterSpacing(0.06f);
+                tvH.setPadding(0, count == 0 ? 0 : dp(8), 0, dp(4));
+                container.addView(tvH);
+            } else {
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setPadding(0, dp(3), 0, dp(4));
+
+                View dot = new View(this);
+                dot.setBackground(makeGlassDrawable(
+                        Color.parseColor(pal.statusSuccessHex), Color.parseColor(pal.statusSuccessHex),
+                        Color.TRANSPARENT, 3, 0));
+                LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(dp(5), dp(5));
+                dLp.setMargins(dp(2), dp(6), dp(9), 0);
+                row.addView(dot, dLp);
+
+                TextView tvLine = new TextView(this);
+                tvLine.setText(t);
+                tvLine.setTextColor(pal.textSecondary);
+                tvLine.setTextSize(12.3f);
+                tvLine.setLineSpacing(dp(2), 1f);
+                row.addView(tvLine, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                container.addView(row);
+            }
+            count++;
+        }
+        if (count == 0) {
+            TextView tvFallback = new TextView(this);
+            tvFallback.setText("Performance optimizations, security fixes, and updated filter rules.");
+            tvFallback.setTextColor(pal.textSecondary);
+            tvFallback.setTextSize(12.3f);
+            container.addView(tvFallback);
+        }
+    }
+
+    /** Shows current installed release Patch Notes (when user is already up to date or taps Patch Notes). */
+    private void showCurrentVersionPatchNotesModal() {
+        StudioPalette pal = getPalette();
+        Dialog dialog = new Dialog(this);
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+
+        LinearLayout outer = createModalOuterContainer();
+        outer.addView(createModalHeader("What's New  •  " + BrandConfig.EDITION_NAME, IC_BOLT, dialog::dismiss));
+
+        LinearLayout badgeCard = createGlassCard();
+        LinearLayout bRow = new LinearLayout(this);
+        bRow.setOrientation(LinearLayout.HORIZONTAL);
+        bRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        View dot = new View(this);
+        dot.setBackground(makeGlassDrawable(
+                Color.parseColor(pal.statusSuccessHex), Color.parseColor(pal.statusSuccessHex),
+                Color.TRANSPARENT, 4, 0));
+        LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(dp(8), dp(8));
+        dotLp.setMargins(0, 0, dp(8), 0);
+        bRow.addView(dot, dotLp);
+
+        TextView tvVer = new TextView(this);
+        tvVer.setText(BrandConfig.APP_NAME + " " + getInstalledVersionDisplay() + "  •  Up to Date");
+        tvVer.setTextColor(Color.parseColor(pal.statusSuccessHex));
+        tvVer.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        tvVer.setTextSize(12.5f);
+        bRow.addView(tvVer);
+        badgeCard.addView(bRow);
+        outer.addView(badgeCard);
+
+        ScrollView sc = new ScrollView(this);
+        sc.setVerticalScrollBarEnabled(false);
+        LinearLayout notesCard = createGlassCard();
+        notesCard.addView(makeSectionLabel("PATCH NOTES"));
+        populatePatchNotesList(notesCard, CURRENT_RELEASE_PATCH_NOTES, pal);
+        sc.addView(notesCard);
+        outer.addView(sc, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        Button btnClose = createPrimaryButton("Got It", IC_CHECK);
+        btnClose.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(40));
+        cLp.setMargins(0, dp(6), 0, 0);
+        btnClose.setOnClickListener(v -> dialog.dismiss());
+        outer.addView(btnClose, cLp);
+
+        showGlassModal(dialog, outer, false);
+    }
+
+    /** Full Smooth-Transition Patch Notes & Direct Update Modal opened by clicking the Update Pill. */
+    private void showUpdatePatchNotesModal(String tagName, long releaseId, String title, String notes, String apkUrl, long apkSize) {
+        StudioPalette pal = getPalette();
+        Dialog dialog = new Dialog(this);
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+
+        LinearLayout outer = createModalOuterContainer();
+        outer.addView(createModalHeader("Update & Patch Notes", IC_DOWNLOAD, dialog::dismiss));
+
+        // Version Transition Card: Installed -> New Tag + Size
+        LinearLayout verCard = createGlassCard();
+        LinearLayout topBadgeRow = new LinearLayout(this);
+        topBadgeRow.setOrientation(LinearLayout.HORIZONTAL);
+        topBadgeRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView tvJump = new TextView(this);
+        tvJump.setText("v" + APP_VERSION + "  →  " + tagName);
+        tvJump.setTextColor(Color.parseColor(pal.statusSuccessHex));
+        tvJump.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        tvJump.setTextSize(11.5f);
+        tvJump.setPadding(dp(9), dp(3), dp(9), dp(3));
+        tvJump.setBackground(makeGlassDrawable(
+                Color.parseColor("#2234D399"), Color.parseColor("#1234D399"),
+                Color.parseColor("#4434D399"), 8, 1));
+        topBadgeRow.addView(tvJump);
+
+        if (apkSize > 0) {
+            TextView tvSz = new TextView(this);
+            tvSz.setText(DownloadService.formatBytes(apkSize) + "  •  Signed APK");
+            tvSz.setTextColor(pal.textMuted);
+            tvSz.setTextSize(11f);
+            tvSz.setPadding(dp(10), 0, 0, 0);
+            topBadgeRow.addView(tvSz);
+        }
+        verCard.addView(topBadgeRow);
+
+        TextView tvRelTitle = new TextView(this);
+        tvRelTitle.setText(title);
+        tvRelTitle.setTextColor(pal.textPrimary);
+        tvRelTitle.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        tvRelTitle.setTextSize(15f);
+        tvRelTitle.setPadding(0, dp(8), 0, 0);
+        verCard.addView(tvRelTitle);
+        outer.addView(verCard);
+
+        // Scrollable Formatted Patch Notes Card
+        ScrollView scNotes = new ScrollView(this);
+        scNotes.setVerticalScrollBarEnabled(false);
+        LinearLayout notesCard = createGlassCard();
+        notesCard.addView(makeSectionLabel("WHAT'S NEW IN THIS RELEASE"));
+        populatePatchNotesList(notesCard, notes, pal);
+        scNotes.addView(notesCard);
+        outer.addView(scNotes, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        // Live In-Place Download Progress Bar
+        LinearLayout progressWrap = new LinearLayout(this);
+        progressWrap.setOrientation(LinearLayout.VERTICAL);
+        progressWrap.setVisibility(View.GONE);
+        progressWrap.setPadding(dp(2), dp(6), dp(2), dp(4));
+
+        ProgressBar pbOta = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        pbOta.setMax(100);
+        pbOta.setProgressTintList(ColorStateList.valueOf(Color.parseColor(pal.statusSuccessHex)));
+        pbOta.setProgressBackgroundTintList(ColorStateList.valueOf(pal.cardRim));
+        LinearLayout.LayoutParams pbLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(6));
+        pbLp.setMargins(0, 0, 0, dp(6));
+        progressWrap.addView(pbOta, pbLp);
+
+        TextView tvOtaStatus = new TextView(this);
+        tvOtaStatus.setText("Preparing verified download...");
+        tvOtaStatus.setTextColor(pal.textSecondary);
+        tvOtaStatus.setTextSize(11.8f);
+        progressWrap.addView(tvOtaStatus);
+        outer.addView(progressWrap);
+
+        // Action Buttons: Later | Update Now
+        LinearLayout actRow = new LinearLayout(this);
+        actRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams aLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        aLp.setMargins(0, dp(8), 0, 0);
+
+        Button btnLater = createSecondaryButton("Later", 0);
+        btnLater.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams l1 = new LinearLayout.LayoutParams(0, dp(40), 0.75f);
+        l1.setMargins(0, 0, dp(8), 0);
+        btnLater.setOnClickListener(v -> {
+            if (isOtaDownloading) {
+                otaDownloadCancelled = true;
+            }
+            dialog.dismiss();
+        });
+        actRow.addView(btnLater, l1);
+
+        LinearLayout btnUpdate = createCenteredActionPill("Update Now", IC_DOWNLOAD, true);
+        btnUpdate.setOnClickListener(v -> {
+            if (isOtaDownloading) return;
+            pulseButton(v);
+            dismissUpdateBubble();
+            progressWrap.setVisibility(View.VISIBLE);
+            btnUpdate.setVisibility(View.GONE);
+            btnLater.setText("Cancel Download");
+            startDirectOtaDownload(tagName, releaseId, apkUrl, apkSize, pbOta, tvOtaStatus, btnLater, btnUpdate, dialog);
+        });
+        actRow.addView(btnUpdate, new LinearLayout.LayoutParams(0, dp(40), 1.35f));
+        outer.addView(actRow, aLp);
+
+        showGlassModal(dialog, outer, true);
+    }
+
+    /** Sleek Clickable Floating Update Pill anchored above bottom dock — tap anywhere for Patch Notes! */
     private void showFloatingUpdateBubble(String tagName, long releaseId, String title, String notes, String apkUrl, long apkSize) {
         if (updateBubbleContainer == null) return;
         StudioPalette pal = getPalette();
         updateBubbleContainer.removeAllViews();
 
-        // High-opacity crisp frosted Obsidian Studio Bubble (zero background text bleed-through)
         LinearLayout bubble = new LinearLayout(this);
         bubble.setOrientation(LinearLayout.VERTICAL);
         bubble.setPadding(dp(14), dp(12), dp(14), dp(12));
@@ -5603,7 +5819,7 @@ public class MainActivity extends AppCompatActivity {
             bubble.setElevation(dp(12));
         }
 
-        // Row 1: Emerald Dot + UPDATE AVAILABLE + Tag/Size Pill + Close X
+        // Row 1: Breathing Emerald Dot + UPDATE AVAILABLE + Clickable Version/Patch Notes Pill + Close X
         LinearLayout topRow = new LinearLayout(this);
         topRow.setOrientation(LinearLayout.HORIZONTAL);
         topRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -5616,8 +5832,14 @@ public class MainActivity extends AppCompatActivity {
         dotLp.setMargins(0, 0, dp(7), 0);
         topRow.addView(dot, dotLp);
 
+        // Subtle breathing pulse on live indicator dot
+        ObjectAnimator dotPulse = ObjectAnimator.ofFloat(dot, "alpha", 1f, 0.28f, 1f);
+        dotPulse.setDuration(1500);
+        dotPulse.setRepeatCount(ValueAnimator.INFINITE);
+        dotPulse.start();
+
         TextView tvBadge = new TextView(this);
-        tvBadge.setText("UPDATE AVAILABLE");
+        tvBadge.setText("UPDATE");
         tvBadge.setTextColor(Color.parseColor(pal.statusSuccessHex));
         tvBadge.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
         tvBadge.setTextSize(10f);
@@ -5625,13 +5847,13 @@ public class MainActivity extends AppCompatActivity {
         topRow.addView(tvBadge);
 
         TextView tvTag = new TextView(this);
-        String sizePart = apkSize > 0 ? ("  •  " + DownloadService.formatBytes(apkSize)) : "";
-        tvTag.setText(tagName + sizePart);
-        tvTag.setTextColor(pal.textSecondary);
+        String sizePart = apkSize > 0 ? (" • " + DownloadService.formatBytes(apkSize)) : "";
+        tvTag.setText(tagName + sizePart + "  ›");
+        tvTag.setTextColor(pal.textPrimary);
         tvTag.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
-        tvTag.setTextSize(10f);
-        tvTag.setPadding(dp(7), dp(2), dp(7), dp(2));
-        tvTag.setBackground(makeGlassDrawable(pal.pillTop, pal.pillBot, pal.pillRim, 7, 1));
+        tvTag.setTextSize(10.5f);
+        tvTag.setPadding(dp(8), dp(3), dp(8), dp(3));
+        tvTag.setBackground(makeGlassDrawable(pal.pillTop, pal.pillBot, pal.modalRim, 8, 1));
         LinearLayout.LayoutParams tagLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         tagLp.setMargins(dp(8), 0, 0, 0);
@@ -5645,13 +5867,14 @@ public class MainActivity extends AppCompatActivity {
         btnX.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
         btnX.setBackground(makeGlassDrawable(pal.pillTop, pal.pillBot, pal.pillRim, 9, 1));
         btnX.setOnClickListener(v -> {
+            dotPulse.cancel();
             prefs.edit().putString("ota_dismissed_tag", tagName).apply();
             dismissUpdateBubble();
         });
         topRow.addView(btnX, new LinearLayout.LayoutParams(dp(28), dp(28)));
         bubble.addView(topRow);
 
-        // Row 2: Title + Changelog Preview
+        // Row 2: Title + Tap-to-view Patch Notes cue
         TextView tvTitle = new TextView(this);
         tvTitle.setText(title);
         tvTitle.setTextColor(pal.textPrimary);
@@ -5663,15 +5886,24 @@ public class MainActivity extends AppCompatActivity {
         bubble.addView(tvTitle);
 
         TextView tvNotes = new TextView(this);
-        tvNotes.setText(notes.replace("\n", " ").trim());
+        tvNotes.setText("Tap to view full patch notes  •  " + notes.replace("\n", " ").trim());
         tvNotes.setTextColor(pal.textSecondary);
-        tvNotes.setTextSize(11.8f);
+        tvNotes.setTextSize(11.6f);
         tvNotes.setMaxLines(2);
         tvNotes.setEllipsize(TextUtils.TruncateAt.END);
         tvNotes.setPadding(0, 0, 0, dp(10));
         bubble.addView(tvNotes);
 
-        // Live Progress Section
+        // Clickable Pill Transition -> Opens full animated Patch Notes Sheet!
+        Runnable openNotesTransition = () -> {
+            if (isOtaDownloading) return;
+            pulseButton(bubble);
+            uiHandler.postDelayed(() -> showUpdatePatchNotesModal(tagName, releaseId, title, notes, apkUrl, apkSize), 95);
+        };
+        bubble.setOnClickListener(v -> openNotesTransition.run());
+        tvTag.setOnClickListener(v -> openNotesTransition.run());
+
+        // Live In-Place Download Progress Section
         LinearLayout progressWrap = new LinearLayout(this);
         progressWrap.setOrientation(LinearLayout.VERTICAL);
         progressWrap.setVisibility(View.GONE);
@@ -5692,56 +5924,58 @@ public class MainActivity extends AppCompatActivity {
         progressWrap.addView(tvOtaStatus);
         bubble.addView(progressWrap);
 
-        // Row 3: Action Strip (Later | Update Now)
+        // Row 3: Action Strip (Patch Notes | Update Now)
         LinearLayout actionRow = new LinearLayout(this);
         actionRow.setOrientation(LinearLayout.HORIZONTAL);
 
-        Button btnLater = createSecondaryButton("Later", 0);
-        btnLater.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams latLp = new LinearLayout.LayoutParams(0, dp(38), 0.75f);
+        Button btnNotes = createSecondaryButton("Patch Notes", IC_BOOK);
+        btnNotes.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams latLp = new LinearLayout.LayoutParams(0, dp(38), 1f);
         latLp.setMargins(0, 0, dp(8), 0);
-        btnLater.setOnClickListener(v -> {
+        btnNotes.setOnClickListener(v -> {
             if (isOtaDownloading) {
                 otaDownloadCancelled = true;
+                dotPulse.cancel();
+                dismissUpdateBubble();
             } else {
-                prefs.edit().putString("ota_dismissed_tag", tagName).apply();
+                openNotesTransition.run();
             }
-            dismissUpdateBubble();
         });
-        actionRow.addView(btnLater, latLp);
+        actionRow.addView(btnNotes, latLp);
 
         LinearLayout btnUpdateNow = createCenteredActionPill("Update Now", IC_DOWNLOAD, true);
         btnUpdateNow.setOnClickListener(v -> {
             if (isOtaDownloading) return;
+            pulseButton(v);
             progressWrap.setVisibility(View.VISIBLE);
             tvNotes.setVisibility(View.GONE);
             btnUpdateNow.setVisibility(View.GONE);
-            btnLater.setText("Cancel Download");
-            startDirectOtaDownload(tagName, releaseId, apkUrl, apkSize, pbOta, tvOtaStatus, btnLater, btnUpdateNow);
+            btnNotes.setText("Cancel Download");
+            startDirectOtaDownload(tagName, releaseId, apkUrl, apkSize, pbOta, tvOtaStatus, btnNotes, btnUpdateNow, null);
         });
-        actionRow.addView(btnUpdateNow, new LinearLayout.LayoutParams(0, dp(38), 1.35f));
+        actionRow.addView(btnUpdateNow, new LinearLayout.LayoutParams(0, dp(38), 1.15f));
         bubble.addView(actionRow);
 
         updateBubbleContainer.addView(bubble, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         updateBubbleContainer.setVisibility(View.VISIBLE);
         updateBubbleContainer.setAlpha(0f);
-        updateBubbleContainer.setTranslationY(dp(34));
-        updateBubbleContainer.setScaleX(0.96f);
-        updateBubbleContainer.setScaleY(0.96f);
+        updateBubbleContainer.setTranslationY(dp(36));
+        updateBubbleContainer.setScaleX(0.95f);
+        updateBubbleContainer.setScaleY(0.95f);
         updateBubbleContainer.animate()
                 .alpha(1f)
                 .translationY(0f)
                 .scaleX(1f)
                 .scaleY(1f)
-                .setDuration(220)
+                .setDuration(230)
                 .setInterpolator(new DecelerateInterpolator(1.7f))
                 .start();
     }
 
     private void startDirectOtaDownload(String tagName, long releaseId, String apkUrl, long expectedSize,
                                         ProgressBar pbOta, TextView tvOtaStatus,
-                                        Button btnLater, View btnUpdateNow) {
+                                        Button btnCancelOrNotes, View btnUpdateNow, Dialog parentSheet) {
         isOtaDownloading = true;
         otaDownloadCancelled = false;
 
@@ -5816,7 +6050,6 @@ public class MainActivity extends AppCompatActivity {
                     throw new IOException("Incomplete APK download");
                 }
 
-                // Layer 4: Pre-install APK archive verification (checks packageName & versionCode)
                 PackageInfo archiveInfo = getPackageManager().getPackageArchiveInfo(outFile.getAbsolutePath(), 0);
                 if (archiveInfo != null) {
                     if (!getPackageName().equals(archiveInfo.packageName)) {
@@ -5835,6 +6068,7 @@ public class MainActivity extends AppCompatActivity {
                         outFile.delete();
                         uiHandler.post(() -> {
                             dismissUpdateBubble();
+                            if (parentSheet != null && parentSheet.isShowing()) parentSheet.dismiss();
                             Toast.makeText(MainActivity.this,
                                     "Verified: " + BrandConfig.APP_NAME + " " + getInstalledVersionDisplay() + " is already installed",
                                     Toast.LENGTH_LONG).show();
@@ -5847,6 +6081,7 @@ public class MainActivity extends AppCompatActivity {
                 uiHandler.post(() -> {
                     pbOta.setProgress(100);
                     tvOtaStatus.setText("Verified " + tagName + " — launching installer...");
+                    if (parentSheet != null && parentSheet.isShowing()) parentSheet.dismiss();
                     launchApkInstaller(readyApk);
                 });
             } catch (Exception e) {
@@ -5854,7 +6089,7 @@ public class MainActivity extends AppCompatActivity {
                 if (!otaDownloadCancelled) {
                     uiHandler.post(() -> {
                         tvOtaStatus.setText("Download failed: " + e.getMessage());
-                        btnLater.setText("Close");
+                        btnCancelOrNotes.setText("Close");
                         btnUpdateNow.setVisibility(View.VISIBLE);
                     });
                 }
@@ -5891,6 +6126,717 @@ public class MainActivity extends AppCompatActivity {
     }
 
     // =========================================================================
+    // COMPREHENSIVE, BULLET-POINTED TERMS & CONDITIONS + PRIVACY POLICY
+    // =========================================================================
+
+    private void showTermsAndConditionsDialog(boolean requireAccept, Runnable onAccepted) {
+        StudioPalette pal = getPalette();
+        Dialog dialog = new Dialog(this);
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        dialog.setCancelable(!requireAccept);
+
+        LinearLayout outer = createModalOuterContainer();
+        outer.addView(createModalHeader("Terms & Privacy Policy", IC_BOOK, () -> {
+            if (!requireAccept) dialog.dismiss();
+        }));
+
+        ScrollView sc = new ScrollView(this);
+        sc.setVerticalScrollBarEnabled(false);
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        sc.addView(body);
+
+        String[][] clauses = {
+            {"1. Acceptance & 'AS IS' Software",
+             "• By installing or using " + BrandConfig.APP_NAME + ", you agree to these Terms.\n"
+             + "• The browser is provided strictly 'AS IS' and 'AS AVAILABLE' without express or implied warranties of uptime, accuracy, or fitness for any specific purpose."},
+            {"2. Neutral Client & Third-Party Content",
+             "• " + BrandConfig.APP_NAME + " is a client tool that renders external websites you choose to visit.\n"
+             + "• The developer (" + BrandConfig.DEV_NAME + ") does not host, control, moderate, or endorse any third-party website, media stream, or external link.\n"
+             + "• You bear sole legal responsibility for all sites accessed and actions performed online."},
+            {"3. Downloads & Copyright Compliance",
+             "• The built-in Download Manager is strictly a general-purpose file transfer utility.\n"
+             + "• You must own or hold legal authorization before downloading any file. Downloading pirated, copyrighted, or unlawful content is strictly prohibited.\n"
+             + "• The developer is not liable for downloaded files, third-party malware, or storage/data loss."},
+            {"4. Content Filtering & Page Tools",
+             "• " + BrandConfig.SHIELD_NAME + " operates locally using public community lists (HaGeZi, OISD, StevenBlack, AdAway, Peter Lowe). Zero guarantee of 100% ad or threat removal is made.\n"
+             + "• Filtering may occasionally affect site layouts, logins, or checkouts (use 'Trust Site' if needed).\n"
+             + "• Reader View and overlay tools are provided strictly for personal accessibility and readability—never for unauthorized access, circumventing paid subscriptions, or violating third-party Terms of Service."},
+            {"5. Third-Party Disposable Email (Temp Mail)",
+             "• Temp Mail connects directly to independent public APIs (Mail.tm, Mail.gw, Guerrilla Mail) outside the developer's control.\n"
+             + "• Messages are temporary and unencrypted; never use Temp Mail for banking, government IDs, sensitive personal accounts, spam, or unlawful activity."},
+            {"6. Zero-Tracking Local-Only Privacy",
+             "• Your browsing history, bookmarks, settings, and blocklists remain strictly on your device.\n"
+             + "• " + BrandConfig.APP_NAME + " contains zero developer analytics, tracking SDKs, or data-selling services.\n"
+             + "• Outbound requests occur solely to websites you visit, your selected search engine, public blocklist CDNs, and GitHub Releases for app updates."},
+            {"7. Updates & Third-Party Trademarks",
+             "• In-app updates fetch signed APKs exclusively from the official GitHub Releases channel and are installed voluntarily by you.\n"
+             + "• All third-party names and icons (Google, YouTube, Spotify, GitHub, Reddit, ChatGPT) are trademarks of their respective owners with no affiliation or endorsement."},
+            {"8. Limitation of Liability & Indemnification",
+             "• To the maximum extent permitted by applicable law (including the Information Technology Act, 2000 of India), the developer shall not be liable for any direct, indirect, incidental, consequential, or punitive damages—including data loss, device malfunction, account restrictions, or financial loss.\n"
+             + "• You agree to indemnify and hold the developer harmless from claims resulting from your misuse of the software."},
+            {"9. Governing Law, Changes & Contact",
+             "• These Terms may be updated with future releases; continued use constitutes acceptance.\n"
+             + "• Governed by the laws of India, subject to applicable Indian jurisdiction.\n"
+             + "• Developer Contact: " + BrandConfig.DEV_EMAIL}
+        };
+
+        for (String[] c : clauses) {
+            LinearLayout card = createGlassCard();
+            TextView tvHead = new TextView(this);
+            tvHead.setText(c[0]);
+            tvHead.setTextColor(pal.textPrimary);
+            tvHead.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+            tvHead.setTextSize(13f);
+            card.addView(tvHead);
+
+            TextView tvBody = new TextView(this);
+            tvBody.setText(c[1]);
+            tvBody.setTextColor(pal.textSecondary);
+            tvBody.setTextSize(12f);
+            tvBody.setLineSpacing(dp(3), 1f);
+            tvBody.setPadding(0, dp(5), 0, 0);
+            card.addView(tvBody);
+            body.addView(card);
+        }
+
+        outer.addView(sc, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        Button btnOk = createPrimaryButton(requireAccept ? "I Agree & Accept Terms" : "Close", IC_CHECK);
+        btnOk.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams okLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(42));
+        okLp.setMargins(0, dp(8), 0, 0);
+        btnOk.setOnClickListener(v -> {
+            if (requireAccept) {
+                prefs.edit().putBoolean("terms_accepted_v54", true).apply();
+            }
+            dialog.dismiss();
+            if (onAccepted != null) onAccepted.run();
+        });
+        outer.addView(btnOk, okLp);
+
+        showGlassModal(dialog, outer, true);
+    }
+
+    // =========================================================================
+    // INNOVATIVE 4-STEP STUDIO ONBOARDING + ANIMATED ORBITAL CORE VIEW
+    // =========================================================================
+
+    private static class NovaOrbitalLogoView extends View {
+        private final Paint glowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint ringPaint1 = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint ringPaint2 = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint dotPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint coreBgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final float density;
+        private int accentColor;
+        private int surfaceColor;
+        private int textColor;
+        private boolean running = false;
+        private long startNs = 0L;
+        private float angleSec = 0f;
+
+        private final Choreographer.FrameCallback ticker = new Choreographer.FrameCallback() {
+            @Override
+            public void doFrame(long frameTimeNanos) {
+                if (!running) return;
+                if (startNs == 0L) startNs = frameTimeNanos;
+                angleSec = (frameTimeNanos - startNs) / 1_000_000_000f;
+                invalidate();
+                Choreographer.getInstance().postFrameCallback(this);
+            }
+        };
+
+        NovaOrbitalLogoView(Context ctx, int accentColor, int surfaceColor, int textColor) {
+            super(ctx);
+            this.density = ctx.getResources().getDisplayMetrics().density;
+            this.accentColor = accentColor;
+            this.surfaceColor = surfaceColor;
+            this.textColor = textColor;
+
+            ringPaint1.setStyle(Paint.Style.STROKE);
+            ringPaint1.setStrokeWidth(1.4f * density);
+
+            ringPaint2.setStyle(Paint.Style.STROKE);
+            ringPaint2.setStrokeWidth(1.0f * density);
+
+            dotPaint.setStyle(Paint.Style.FILL);
+            coreBgPaint.setStyle(Paint.Style.FILL);
+
+            textPaint.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+            textPaint.setTextAlign(Paint.Align.CENTER);
+            textPaint.setTextSize(30f * density);
+        }
+
+        void updatePalette(int accent, int surface, int txt) {
+            this.accentColor = accent;
+            this.surfaceColor = surface;
+            this.textColor = txt;
+            invalidate();
+        }
+
+        void start() {
+            if (running) return;
+            running = true;
+            startNs = 0L;
+            Choreographer.getInstance().postFrameCallback(ticker);
+        }
+
+        void stop() {
+            running = false;
+            Choreographer.getInstance().removeFrameCallback(ticker);
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            int w = getWidth();
+            int h = getHeight();
+            if (w <= 0 || h <= 0) return;
+            float cx = w * 0.5f;
+            float cy = h * 0.5f;
+            float maxR = Math.min(w, h) * 0.44f;
+            float breath = 1f + 0.035f * (float) Math.sin(angleSec * 2.1f);
+
+            // Soft Radial Studio Halo
+            int r = Color.red(accentColor);
+            int g = Color.green(accentColor);
+            int b = Color.blue(accentColor);
+            glowPaint.setShader(new RadialGradient(
+                    cx, cy, maxR * breath,
+                    Color.argb(60, r, g, b), Color.TRANSPARENT, Shader.TileMode.CLAMP));
+            canvas.drawCircle(cx, cy, maxR * breath, glowPaint);
+            glowPaint.setShader(null);
+
+            // Outer Orbital Ring + Orbiting Platinum Dot
+            float rOuter = maxR * 0.88f;
+            ringPaint2.setColor(Color.argb(55, r, g, b));
+            canvas.drawCircle(cx, cy, rOuter, ringPaint2);
+
+            double a1 = angleSec * 0.95;
+            dotPaint.setColor(Color.argb(230, r, g, b));
+            canvas.drawCircle(cx + (float) Math.cos(a1) * rOuter, cy + (float) Math.sin(a1) * rOuter, 3.2f * density, dotPaint);
+
+            // Inner Counter-Rotating Ring + Emerald Accent Dot
+            float rInner = maxR * 0.64f;
+            ringPaint1.setColor(Color.argb(95, r, g, b));
+            canvas.drawCircle(cx, cy, rInner, ringPaint1);
+
+            double a2 = -angleSec * 1.45 + 1.2;
+            dotPaint.setColor(Color.parseColor("#34D399"));
+            canvas.drawCircle(cx + (float) Math.cos(a2) * rInner, cy + (float) Math.sin(a2) * rInner, 2.8f * density, dotPaint);
+
+            // Central Glass Medallion + Monogram
+            float coreR = maxR * 0.40f;
+            coreBgPaint.setColor(surfaceColor);
+            canvas.drawCircle(cx, cy, coreR, coreBgPaint);
+            ringPaint1.setColor(Color.argb(140, r, g, b));
+            canvas.drawCircle(cx, cy, coreR, ringPaint1);
+
+            textPaint.setColor(textColor);
+            float ty = cy - (textPaint.descent() + textPaint.ascent()) * 0.5f;
+            String mono = BrandConfig.SHORT_NAME.substring(0, 1).toUpperCase(Locale.US);
+            canvas.drawText(mono, cx, ty, textPaint);
+        }
+
+        @Override
+        protected void onDetachedFromWindow() {
+            super.onDetachedFromWindow();
+            stop();
+        }
+    }
+
+    private void closeOnboardingOverlay() {
+        if (activeOrbitalView != null) {
+            activeOrbitalView.stop();
+            activeOrbitalView = null;
+        }
+        if (onboardingOverlay == null || onboardingOverlay.getVisibility() != View.VISIBLE) return;
+        onboardingOverlay.animate()
+                .alpha(0f)
+                .scaleX(1.04f)
+                .scaleY(1.04f)
+                .setDuration(220)
+                .setInterpolator(new DecelerateInterpolator(1.5f))
+                .withEndAction(() -> {
+                    onboardingOverlay.setVisibility(View.GONE);
+                    onboardingOverlay.removeAllViews();
+                    if (Build.VERSION.SDK_INT >= 33) {
+                        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 101);
+                        }
+                    }
+                })
+                .start();
+    }
+
+    private void showInnovativeOnboarding() {
+        if (onboardingOverlay == null) return;
+        if (activeOrbitalView != null) {
+            activeOrbitalView.stop();
+            activeOrbitalView = null;
+        }
+        onboardingOverlay.removeAllViews();
+
+        final int[] step = {0};
+        final boolean[] agreed = {prefs.getBoolean("terms_accepted_v54", false)};
+
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dp(18), dp(22), dp(18), dp(20));
+
+        // Top Progress Capsule Dots (4 Steps)
+        LinearLayout topBarRow = new LinearLayout(this);
+        topBarRow.setOrientation(LinearLayout.HORIZONTAL);
+        topBarRow.setGravity(Gravity.CENTER_VERTICAL);
+        topBarRow.setPadding(0, 0, 0, dp(16));
+
+        final View[] stepDots = new View[4];
+        LinearLayout dotsGroup = new LinearLayout(this);
+        dotsGroup.setOrientation(LinearLayout.HORIZONTAL);
+        dotsGroup.setGravity(Gravity.CENTER_VERTICAL);
+        for (int i = 0; i < 4; i++) {
+            View d = new View(this);
+            LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(dp(i == 0 ? 24 : 8), dp(6));
+            if (i < 3) dlp.setMargins(0, 0, dp(6), 0);
+            dotsGroup.addView(d, dlp);
+            stepDots[i] = d;
+        }
+        topBarRow.addView(dotsGroup, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView tvStepCounter = new TextView(this);
+        tvStepCounter.setTextSize(11.5f);
+        tvStepCounter.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        tvStepCounter.setLetterSpacing(0.06f);
+        topBarRow.addView(tvStepCounter);
+        root.addView(topBarRow);
+
+        // Animated Dynamic Step Stage
+        FrameLayout stage = new FrameLayout(this);
+        root.addView(stage, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        // Bottom Navigation Strip (Back | Continue / Launch)
+        LinearLayout footer = new LinearLayout(this);
+        footer.setOrientation(LinearLayout.HORIZONTAL);
+        footer.setGravity(Gravity.CENTER_VERTICAL);
+        footer.setPadding(0, dp(12), 0, 0);
+
+        Button btnBackStep = createSecondaryButton("Back", IC_BACK);
+        btnBackStep.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams bkLp = new LinearLayout.LayoutParams(dp(96), dp(44));
+        bkLp.setMargins(0, 0, dp(10), 0);
+        footer.addView(btnBackStep, bkLp);
+
+        Button btnNextStep = createPrimaryButton("Begin Setup", IC_FORWARD);
+        btnNextStep.setGravity(Gravity.CENTER);
+        footer.addView(btnNextStep, new LinearLayout.LayoutParams(0, dp(44), 1f));
+        root.addView(footer);
+
+        final Runnable[] renderStepRef = new Runnable[1];
+        renderStepRef[0] = () -> {
+            StudioPalette pal = getPalette();
+            int accentCol = Color.parseColor(pal.accentHex);
+
+            root.setBackground(new GradientDrawable(
+                    GradientDrawable.Orientation.TL_BR,
+                    new int[]{pal.bgTop, pal.bgMid, pal.bgBot}));
+
+            tvStepCounter.setText("STEP " + (step[0] + 1) + " / 4");
+            tvStepCounter.setTextColor(pal.textMuted);
+
+            for (int i = 0; i < 4; i++) {
+                boolean active = (i == step[0]);
+                boolean done = (i < step[0]);
+                ViewGroup.LayoutParams lp = stepDots[i].getLayoutParams();
+                lp.width = dp(active ? 26 : 8);
+                stepDots[i].setLayoutParams(lp);
+                int col = active ? accentCol : (done ? Color.parseColor(pal.statusSuccessHex) : pal.pillRim);
+                stepDots[i].setBackground(makeGlassDrawable(col, col, Color.TRANSPARENT, 4, 0));
+            }
+
+            if (activeOrbitalView != null) {
+                activeOrbitalView.stop();
+                activeOrbitalView = null;
+            }
+
+            btnBackStep.setVisibility(step[0] > 0 ? View.VISIBLE : View.GONE);
+            btnBackStep.setTextColor(pal.textPrimary);
+            btnBackStep.setBackground(makeGlassDrawable(pal.pillTop, pal.pillBot, pal.pillRim, 13, 1));
+            btnBackStep.setCompoundDrawablesWithIntrinsicBounds(icon(IC_BACK, pal.textPrimary, 16), null, null, null);
+
+            btnNextStep.setTextColor(pal.primaryBtnText);
+            btnNextStep.setBackground(makeGlassDrawable(pal.primaryBtnTop, pal.primaryBtnBot, pal.pillRim, 13, 1));
+            btnNextStep.setAlpha(1f);
+
+            ScrollView sc = new ScrollView(this);
+            sc.setVerticalScrollBarEnabled(false);
+            sc.setFillViewport(true);
+            LinearLayout page = new LinearLayout(this);
+            page.setOrientation(LinearLayout.VERTICAL);
+            sc.addView(page);
+
+            if (step[0] == 0) {
+                // STEP 1: IGNITION WELCOME + ANIMATED ORBITAL LOGO
+                page.setGravity(Gravity.CENTER);
+
+                NovaOrbitalLogoView orb = new NovaOrbitalLogoView(this, accentCol, pal.cardTop, pal.textPrimary);
+                activeOrbitalView = orb;
+                LinearLayout.LayoutParams oLp = new LinearLayout.LayoutParams(dp(168), dp(168));
+                oLp.setMargins(0, 0, 0, dp(16));
+                page.addView(orb, oLp);
+                orb.start();
+
+                TextView tvEdition = new TextView(this);
+                tvEdition.setText("v" + APP_VERSION + "  •  " + BrandConfig.EDITION_NAME.toUpperCase(Locale.US));
+                tvEdition.setTextColor(Color.parseColor(pal.statusSuccessHex));
+                tvEdition.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+                tvEdition.setTextSize(10.5f);
+                tvEdition.setLetterSpacing(0.12f);
+                tvEdition.setPadding(dp(12), dp(4), dp(12), dp(4));
+                tvEdition.setBackground(makeGlassDrawable(
+                        Color.parseColor("#1A34D399"), Color.parseColor("#0D34D399"),
+                        Color.parseColor("#4434D399"), 10, 1));
+                page.addView(tvEdition);
+
+                TextView tvBrand = new TextView(this);
+                tvBrand.setText(BrandConfig.HOME_WORDMARK);
+                tvBrand.setTextColor(pal.textPrimary);
+                tvBrand.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+                tvBrand.setTextSize(26f);
+                tvBrand.setLetterSpacing(0.16f);
+                tvBrand.setGravity(Gravity.CENTER);
+                tvBrand.setPadding(0, dp(14), 0, dp(8));
+                page.addView(tvBrand);
+
+                TextView tvTag = new TextView(this);
+                tvTag.setText("Instant Ignition startup. Strictly locked under 15 MB heap. Built with off-heap ad filtering and zero tracking.");
+                tvTag.setTextColor(pal.textSecondary);
+                tvTag.setTextSize(13.5f);
+                tvTag.setLineSpacing(dp(3), 1f);
+                tvTag.setGravity(Gravity.CENTER);
+                tvTag.setPadding(dp(10), 0, dp(10), dp(22));
+                page.addView(tvTag);
+
+                // 3 Spec Highlights Row
+                LinearLayout specs = new LinearLayout(this);
+                specs.setOrientation(LinearLayout.HORIZONTAL);
+                specs.addView(makeMiniStatCard("<15 MB", "Hard RAM Cap", pal.textPrimary),
+                        new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                specs.addView(makeMiniStatCard("3.3L+", "Off-Heap Rules", Color.parseColor(pal.statusSuccessHex)),
+                        new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                specs.addView(makeMiniStatCard("4x", "Turbo Engine", pal.textPrimary),
+                        new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                page.addView(specs, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+                btnNextStep.setText("Begin Setup");
+                btnNextStep.setCompoundDrawablesWithIntrinsicBounds(null, null, icon(IC_FORWARD, pal.primaryBtnText, 16), null);
+
+            } else if (step[0] == 1) {
+                // STEP 2: INTERACTIVE SHIELD PROTECTION MODE PICKER
+                page.setGravity(Gravity.CENTER_VERTICAL);
+
+                TextView tvH = new TextView(this);
+                tvH.setText("Choose Your Protection");
+                tvH.setTextColor(pal.textPrimary);
+                tvH.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+                tvH.setTextSize(22f);
+                page.addView(tvH);
+
+                TextView tvSub = new TextView(this);
+                tvSub.setText("Select how aggressively " + BrandConfig.SHIELD_NAME + " blocks ads, trackers, and pop-ups. You can switch anytime.");
+                tvSub.setTextColor(pal.textSecondary);
+                tvSub.setTextSize(13f);
+                tvSub.setLineSpacing(dp(2), 1f);
+                tvSub.setPadding(0, dp(6), 0, dp(16));
+                page.addView(tvSub);
+
+                String[][] modes = {
+                    {"Standard", "Blocks core ad networks, trackers & YouTube/Spotify ads with maximum site compatibility."},
+                    {"Strict  •  Recommended", "Adds pop-up & interstitial killer, cookie banner hider, and automatic UTM link cleaning."},
+                    {"Extreme", "Maximum lockdown with Anti-Fingerprinting, WebRTC leak block & crypto-miner protection."}
+                };
+                int[] mVals = {SHIELD_MODE_STANDARD, SHIELD_MODE_STRICT, SHIELD_MODE_EXTREME};
+
+                for (int i = 0; i < 3; i++) {
+                    final int mv = mVals[i];
+                    boolean sel = (shieldMode == mv);
+                    LinearLayout card = createGlassCard();
+                    card.setBackground(makeGlassDrawable(
+                            pal.cardTop, pal.cardBot,
+                            sel ? Color.parseColor(pal.statusSuccessHex) : pal.cardRim,
+                            16, sel ? 2 : 1));
+                    card.setPadding(dp(14), dp(13), dp(14), dp(13));
+
+                    LinearLayout row = new LinearLayout(this);
+                    row.setOrientation(LinearLayout.HORIZONTAL);
+                    row.setGravity(Gravity.CENTER_VERTICAL);
+
+                    ImageView iv = new ImageView(this);
+                    iv.setImageDrawable(icon(sel ? IC_CHECK : IC_SHIELD,
+                            sel ? Color.parseColor(pal.statusSuccessHex) : pal.textMuted, 18));
+                    LinearLayout.LayoutParams ivLp = new LinearLayout.LayoutParams(dp(20), dp(20));
+                    ivLp.setMargins(0, 0, dp(10), 0);
+                    row.addView(iv, ivLp);
+
+                    TextView tvT = new TextView(this);
+                    tvT.setText(modes[i][0]);
+                    tvT.setTextColor(pal.textPrimary);
+                    tvT.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+                    tvT.setTextSize(14f);
+                    row.addView(tvT);
+                    card.addView(row);
+
+                    TextView tvD = new TextView(this);
+                    tvD.setText(modes[i][1]);
+                    tvD.setTextColor(pal.textSecondary);
+                    tvD.setTextSize(12f);
+                    tvD.setLineSpacing(dp(2), 1f);
+                    tvD.setPadding(dp(30), dp(4), 0, 0);
+                    card.addView(tvD);
+
+                    card.setOnClickListener(v -> {
+                        applyShieldModePreset(mv);
+                        renderStepRef[0].run();
+                    });
+                    page.addView(card);
+                }
+
+                btnNextStep.setText("Continue");
+                btnNextStep.setCompoundDrawablesWithIntrinsicBounds(null, null, icon(IC_FORWARD, pal.primaryBtnText, 16), null);
+
+            } else if (step[0] == 2) {
+                // STEP 3: LIVE INTERACTIVE THEME & SEARCH ENGINE PICKER
+                page.setGravity(Gravity.CENTER_VERTICAL);
+
+                TextView tvH = new TextView(this);
+                tvH.setText("Tailor Your Workspace");
+                tvH.setTextColor(pal.textPrimary);
+                tvH.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+                tvH.setTextSize(22f);
+                page.addView(tvH);
+
+                TextView tvSub = new TextView(this);
+                tvSub.setText("Tap a palette to preview it live, and choose your preferred default search engine.");
+                tvSub.setTextColor(pal.textSecondary);
+                tvSub.setTextSize(13f);
+                tvSub.setPadding(0, dp(6), 0, dp(14));
+                page.addView(tvSub);
+
+                LinearLayout thCard = createGlassCard();
+                thCard.addView(makeSectionLabel("STUDIO PALETTE (LIVE PREVIEW)"));
+                String[][] themes = {
+                    {"Obsidian Matte", THEME_OBSIDIAN, "#1A1D24", "#111317", "#F4F4F5"},
+                    {"AMOLED Carbon", THEME_CARBON, "#0E0F12", "#000000", "#E4E4E7"},
+                    {"Nordic Slate", THEME_SLATE, "#1E293B", "#111827", "#E2E8F0"},
+                    {"Warm Titanium", THEME_TITANIUM, "#272320", "#171513", "#E7E5E4"},
+                    {"Forest Matte", THEME_SAGE, "#162621", "#0D1714", "#D1FAE5"},
+                    {"Minimal Paper", THEME_PAPER, "#FFFFFF", "#EAECEF", "#18181B"}
+                };
+                for (int i = 0; i < themes.length; i += 2) {
+                    LinearLayout r = new LinearLayout(this);
+                    r.setOrientation(LinearLayout.HORIZONTAL);
+                    LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    rLp.setMargins(0, 0, 0, dp(7));
+                    for (int j = 0; j < 2 && (i + j) < themes.length; j++) {
+                        final String label = themes[i + j][0];
+                        final String key = themes[i + j][1];
+                        boolean isSel = currentTheme.equals(key);
+                        Button b = createStyledButton(label, isSel ? IC_CHECK : 0,
+                                Color.parseColor(themes[i + j][2]), Color.parseColor(themes[i + j][3]),
+                                isSel ? Color.parseColor(pal.statusSuccessHex) : pal.cardRim,
+                                Color.parseColor(themes[i + j][4]));
+                        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(0, dp(40), 1f);
+                        if (j == 0) blp.setMargins(0, 0, dp(7), 0);
+                        b.setOnClickListener(v -> {
+                            currentTheme = key;
+                            prefs.edit().putString("nova_theme_v48", key).apply();
+                            iconCache.clear();
+                            cachedHomeHtml = null;
+                            applyLiquidGlassTheme();
+                            WebView cur = getCurrentWebView();
+                            if (cur != null && isOnHomePage) loadNovaHome(cur);
+                            renderStepRef[0].run();
+                        });
+                        r.addView(b, blp);
+                    }
+                    thCard.addView(r, rLp);
+                }
+                page.addView(thCard);
+
+                LinearLayout seCard = createGlassCard();
+                seCard.addView(makeSectionLabel("SEARCH ENGINE"));
+                String[] eNames = {"Google", "Brave", "DuckDuckGo", "Startpage"};
+                String[] eUrls = {
+                    "https://www.google.com/search?q=", "https://search.brave.com/search?q=",
+                    "https://duckduckgo.com/?q=", "https://www.startpage.com/do/dsearch?query="
+                };
+                for (int i = 0; i < eNames.length; i += 2) {
+                    LinearLayout r = new LinearLayout(this);
+                    r.setOrientation(LinearLayout.HORIZONTAL);
+                    LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    if (i == 0) rLp.setMargins(0, 0, 0, dp(7));
+                    for (int j = 0; j < 2; j++) {
+                        final int idx = i + j;
+                        boolean sel = searchEngineName.equals(eNames[idx]);
+                        Button b = sel ? createPrimaryButton(eNames[idx], IC_CHECK) : createSecondaryButton(eNames[idx], IC_SEARCH);
+                        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(0, dp(39), 1f);
+                        if (j == 0) blp.setMargins(0, 0, dp(7), 0);
+                        b.setOnClickListener(v -> {
+                            searchEngineName = eNames[idx];
+                            searchEngineUrl = eUrls[idx];
+                            prefs.edit().putString("search_name", searchEngineName).putString("search_url", searchEngineUrl).apply();
+                            cachedHomeHtml = null;
+                            WebView cur = getCurrentWebView();
+                            if (cur != null && isOnHomePage) loadNovaHome(cur);
+                            renderStepRef[0].run();
+                        });
+                        r.addView(b, blp);
+                    }
+                    seCard.addView(r, rLp);
+                }
+                page.addView(seCard);
+
+                btnNextStep.setText("Almost Ready");
+                btnNextStep.setCompoundDrawablesWithIntrinsicBounds(null, null, icon(IC_FORWARD, pal.primaryBtnText, 16), null);
+
+            } else {
+                // STEP 4: LEGAL TERMS ACCEPTANCE + IGNITION LAUNCH
+                page.setGravity(Gravity.CENTER_VERTICAL);
+
+                TextView tvH = new TextView(this);
+                tvH.setText("Ready for Ignition");
+                tvH.setTextColor(pal.textPrimary);
+                tvH.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+                tvH.setTextSize(22f);
+                page.addView(tvH);
+
+                TextView tvSub = new TextView(this);
+                tvSub.setText("Review our key terms and zero-tracking privacy pledge before entering " + BrandConfig.APP_NAME + ".");
+                tvSub.setTextColor(pal.textSecondary);
+                tvSub.setTextSize(13f);
+                tvSub.setLineSpacing(dp(2), 1f);
+                tvSub.setPadding(0, dp(6), 0, dp(14));
+                page.addView(tvSub);
+
+                LinearLayout sumCard = createGlassCard();
+                sumCard.addView(makeSectionLabel("KEY TERMS & PRIVACY HIGHLIGHTS"));
+                String quickPoints =
+                        "• Local-Only Privacy: Zero developer tracking, telemetry, or data collection.\n"
+                        + "• Neutral Browser Client: You are solely responsible for third-party websites, downloads, and copyright compliance.\n"
+                        + "• 'AS IS' Utility: Filtering, Reader View, and Temp Mail use public third-party sources without warranty.\n"
+                        + "• Direct Signed Updates: Optional OTA updates download cleanly from official GitHub Releases.";
+                populatePatchNotesList(sumCard, quickPoints, pal);
+
+                Button btnReadFull = createSecondaryButton("Read Full Terms & Conditions  ›", IC_BOOK);
+                btnReadFull.setGravity(Gravity.CENTER);
+                LinearLayout.LayoutParams rfLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(38));
+                rfLp.setMargins(0, dp(10), 0, 0);
+                btnReadFull.setOnClickListener(v -> showTermsAndConditionsDialog(false, null));
+                sumCard.addView(btnReadFull, rfLp);
+                page.addView(sumCard);
+
+                // Interactive Checkbox Card
+                LinearLayout chkCard = createGlassCard();
+                chkCard.setBackground(makeGlassDrawable(
+                        pal.cardTop, pal.cardBot,
+                        agreed[0] ? Color.parseColor(pal.statusSuccessHex) : pal.modalRim,
+                        14, agreed[0] ? 2 : 1));
+                LinearLayout chkRow = new LinearLayout(this);
+                chkRow.setOrientation(LinearLayout.HORIZONTAL);
+                chkRow.setGravity(Gravity.CENTER_VERTICAL);
+
+                FrameLayout chkBox = new FrameLayout(this);
+                chkBox.setBackground(makeGlassDrawable(
+                        agreed[0] ? Color.parseColor(pal.statusSuccessHex) : pal.inputTop,
+                        agreed[0] ? Color.parseColor(pal.statusSuccessHex) : pal.inputBot,
+                        agreed[0] ? Color.parseColor(pal.statusSuccessHex) : pal.modalRim,
+                        7, 1));
+                if (agreed[0]) {
+                    ImageView ivChk = new ImageView(this);
+                    ivChk.setImageDrawable(icon(IC_CHECK, Color.parseColor("#041E12"), 15));
+                    chkBox.addView(ivChk, new FrameLayout.LayoutParams(dp(16), dp(16), Gravity.CENTER));
+                }
+                LinearLayout.LayoutParams cbLp = new LinearLayout.LayoutParams(dp(24), dp(24));
+                cbLp.setMargins(0, 0, dp(12), 0);
+                chkRow.addView(chkBox, cbLp);
+
+                TextView tvAgree = new TextView(this);
+                tvAgree.setText("I have read and agree to the Terms & Conditions and Privacy Policy.");
+                tvAgree.setTextColor(pal.textPrimary);
+                tvAgree.setTextSize(12.5f);
+                tvAgree.setLineSpacing(dp(2), 1f);
+                chkRow.addView(tvAgree, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                chkCard.addView(chkRow);
+
+                chkCard.setOnClickListener(v -> {
+                    agreed[0] = !agreed[0];
+                    renderStepRef[0].run();
+                });
+                page.addView(chkCard);
+
+                btnNextStep.setText("Enter " + BrandConfig.APP_NAME);
+                btnNextStep.setCompoundDrawablesWithIntrinsicBounds(null, null, icon(IC_CHECK, pal.primaryBtnText, 16), null);
+                btnNextStep.setAlpha(agreed[0] ? 1f : 0.45f);
+            }
+
+            stage.removeAllViews();
+            stage.addView(sc, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            sc.setAlpha(0f);
+            sc.setTranslationX(dp(18));
+            sc.animate()
+                    .alpha(1f)
+                    .translationX(0f)
+                    .setDuration(190)
+                    .setInterpolator(new DecelerateInterpolator(1.6f))
+                    .start();
+        };
+
+        btnBackStep.setOnClickListener(v -> {
+            if (step[0] > 0) {
+                step[0]--;
+                renderStepRef[0].run();
+            }
+        });
+
+        btnNextStep.setOnClickListener(v -> {
+            pulseButton(v);
+            if (step[0] < 3) {
+                step[0]++;
+                renderStepRef[0].run();
+            } else {
+                if (!agreed[0]) {
+                    Toast.makeText(this, "Please check the box to accept Terms & Conditions", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                prefs.edit()
+                        .putBoolean("terms_accepted_v54", true)
+                        .putBoolean("onboarding_v54_done", true)
+                        .apply();
+                closeOnboardingOverlay();
+            }
+        });
+
+        renderStepRef[0].run();
+
+        onboardingOverlay.addView(root, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        onboardingOverlay.setVisibility(View.VISIBLE);
+        onboardingOverlay.setAlpha(0f);
+        onboardingOverlay.setScaleX(0.98f);
+        onboardingOverlay.setScaleY(0.98f);
+        onboardingOverlay.animate()
+                .alpha(1f)
+                .scaleX(1f)
+                .scaleY(1f)
+                .setDuration(180)
+                .setInterpolator(new DecelerateInterpolator())
+                .start();
+    }
+
+    // =========================================================================
     // DEVELOPER PAGE, VISUAL 2-COLUMN TAB SWITCHER, BOOKMARKS, HISTORY & UTILS
     // =========================================================================
 
@@ -5904,7 +6850,7 @@ public class MainActivity extends AppCompatActivity {
 
         LinearLayout card = createGlassCard();
         TextView tvInfo = new TextView(this);
-        tvInfo.setText(BrandConfig.APP_NAME + " " + getInstalledVersionDisplay() + " — Ultra-Low RAM Edition\n\n"
+        tvInfo.setText(BrandConfig.APP_NAME + " " + getInstalledVersionDisplay() + " — " + BrandConfig.EDITION_NAME + "\n\n"
                 + "Developer: " + BrandConfig.DEV_NAME + "\n"
                 + "Email: " + BrandConfig.DEV_EMAIL + "\n"
                 + "GitHub: @" + BrandConfig.GITHUB_OWNER + "\n\n"
@@ -5931,7 +6877,16 @@ public class MainActivity extends AppCompatActivity {
             email.setData(Uri.parse("mailto:" + BrandConfig.DEV_EMAIL + "?subject=" + Uri.encode(BrandConfig.APP_NAME + " v" + APP_VERSION + " Feedback")));
             startActivity(Intent.createChooser(email, "Email " + BrandConfig.DEV_NAME));
         });
-        outer.addView(btnEmail, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(39)));
+        LinearLayout.LayoutParams eLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(39));
+        eLp.setMargins(0, 0, 0, dp(8));
+        outer.addView(btnEmail, eLp);
+
+        Button btnLegal = createSecondaryButton("Terms & Conditions / Privacy Policy", IC_BOOK);
+        btnLegal.setOnClickListener(v -> {
+            dialog.dismiss();
+            showTermsAndConditionsDialog(false, null);
+        });
+        outer.addView(btnLegal, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(39)));
 
         showGlassModal(dialog, outer, false);
     }
@@ -6292,7 +7247,8 @@ public class MainActivity extends AppCompatActivity {
 
         LinearLayout card = createGlassCard();
         TextView tv = new TextView(this);
-        tv.setText("JVM Heap Used: " + syncedRam + "  /  " + HARD_RAM_CEILING_MB + " MB Hard Cap\n"
+        tv.setText("Cold Start (Frame 1): " + firstFrameMs + " ms (Ignition Engine)\n"
+                + "JVM Heap Used: " + syncedRam + "  /  " + HARD_RAM_CEILING_MB + " MB Hard Cap\n"
                 + "Filter Index: Off-Heap mmap (0.0 MB JVM Heap)\n"
                 + "Active Filter Rules: " + String.format(Locale.US, "%,d", getTotalActiveRulesCount()) + "\n"
                 + "Host Cache: " + hostVerdictCache.size() + " / " + MAX_HOST_CACHE + "  •  Icons: " + iconCache.size() + " / " + MAX_ICON_CACHE + "\n"

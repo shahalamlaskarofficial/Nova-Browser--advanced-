@@ -150,13 +150,6 @@
                 android:layout_width="match_parent"
                 android:layout_height="match_parent" />
 
-            <FrameLayout
-                android:id="@+id/wateryEffectContainer"
-                android:layout_width="match_parent"
-                android:layout_height="match_parent"
-                android:clickable="false"
-                android:focusable="false" />
-
             <LinearLayout
                 android:id="@+id/layoutSuggestions"
                 android:layout_width="match_parent"
@@ -261,6 +254,15 @@
     <!-- Hardware-Accelerated Embedded Fullscreen Tab Switcher Overlay (120Hz Smooth) -->
     <FrameLayout
         android:id="@+id/tabSwitcherOverlay"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:clickable="true"
+        android:focusable="true"
+        android:visibility="gone" />
+
+    <!-- Innovative 120Hz Embedded Onboarding Experience Overlay -->
+    <FrameLayout
+        android:id="@+id/onboardingOverlay"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:clickable="true"
