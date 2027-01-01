@@ -141,6 +141,7 @@
 
         <!-- Main Webpage Container + Floating Autocomplete Suggestions Overlay -->
         <FrameLayout
+            android:id="@+id/webStageContainer"
             android:layout_width="match_parent"
             android:layout_height="0dp"
             android:layout_weight="1">

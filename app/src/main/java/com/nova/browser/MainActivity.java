@@ -112,6 +112,7 @@ import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Calendar;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -133,7 +134,7 @@ public class MainActivity extends AppCompatActivity {
     private static final String DEV_NAME = BrandConfig.DEV_NAME;
     private static final String DEV_EMAIL = BrandConfig.DEV_EMAIL;
     private static final String DEV_GITHUB = BrandConfig.GITHUB_PROFILE_URL;
-    private static final String APP_VERSION = "5.4";
+    private static final String APP_VERSION = "5.5";
     private static final int MAX_SYNCED_DOMAINS = 550000; // Up to 5.5 Lakh domains (0 MB JVM Heap via mmap!)
     private static final int MAX_HOST_CACHE = 320;        // Tight low-RAM cache
     private static final int MAX_ICON_CACHE = 32;
@@ -161,6 +162,10 @@ public class MainActivity extends AppCompatActivity {
     private static final String THEME_TITANIUM = "titanium";
     private static final String THEME_SAGE = "sage";
     private static final String THEME_PAPER = "paper";
+
+    // Homepage Layout Styles (NOVA Studio is default; iOS Safari is optional!)
+    private static final String HOME_LAYOUT_NOVA = "nova";
+    private static final String HOME_LAYOUT_SAFARI = "safari";
 
     // Semantic Status Colors (Restrained & Professional)
     private static final String COL_SUCCESS_DARK = "#34D399";
@@ -372,6 +377,30 @@ public class MainActivity extends AppCompatActivity {
                         "radial-gradient(circle at 50% 0%, #1C1F26 0%, #101216 52%, #090A0C 100%)",
                         "rgba(255,255,255,0.055)", "rgba(255,255,255,0.12)"
                 );
+        }
+    }
+
+    private String getEffectiveAccentHex(StudioPalette pal) {
+        switch (accentOverride) {
+            case "platinum": return pal.isLight ? "#18181B" : "#E4E4E7";
+            case "ios_blue": return "#0A84FF";
+            case "emerald": return pal.isLight ? "#059669" : "#34D399";
+            case "amber": return pal.isLight ? "#D97706" : "#F59E0B";
+            case "rose": return pal.isLight ? "#E11D48" : "#F43F5E";
+            case "violet": return pal.isLight ? "#7C3AED" : "#A78BFA";
+            default: return pal.accentHex;
+        }
+    }
+
+    private String getEffectiveAccentOnTextHex(StudioPalette pal) {
+        switch (accentOverride) {
+            case "ios_blue":
+            case "rose":
+            case "violet": return "#FFFFFF";
+            case "emerald":
+            case "amber": return pal.isLight ? "#FFFFFF" : "#090A0C";
+            case "platinum": return pal.isLight ? "#FFFFFF" : "#090A0C";
+            default: return pal.accentOnTextHex;
         }
     }
 
@@ -807,6 +836,11 @@ public class MainActivity extends AppCompatActivity {
         }
 
         @JavascriptInterface
+        public void openHistoryPage() {
+            uiHandler.post(MainActivity.this::showHistoryDialog);
+        }
+
+        @JavascriptInterface
         public void saveBlobData(String dataUrl, String fileName, String mimeType) {
             if (dataUrl == null || dataUrl.isEmpty()) return;
             try {
@@ -832,7 +866,7 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    private FrameLayout webContainer, fullscreenVideoContainer, tabSwitcherOverlay, updateBubbleContainer, onboardingOverlay;
+    private FrameLayout webStageContainer, webContainer, fullscreenVideoContainer, tabSwitcherOverlay, updateBubbleContainer, onboardingOverlay;
     private NovaOrbitalLogoView activeOrbitalView = null;
     private long launchStartNs = 0L;
     private volatile long firstFrameMs = 0L;
@@ -873,6 +907,17 @@ public class MainActivity extends AppCompatActivity {
     private boolean isOnHomePage = true;
     private boolean isActivityResumed = false;
     private String currentTheme = THEME_OBSIDIAN;
+    private String homeLayout = HOME_LAYOUT_NOVA;       // "nova" (default) or "safari"
+    private String accentOverride = "auto";             // auto, platinum, ios_blue, emerald, amber, rose, violet
+    private boolean isBottomAddressBar = false;         // false = Top (default), true = Bottom (Safari-style)
+    private int uiCornerDp = 16;                        // 10 = Sharp, 16 = Rounded, 22 = Pill
+    private int homeGridCols = 4;                       // 4 or 5 columns
+    private boolean homeShowHeader = true;
+    private boolean homeShowStats = true;
+    private boolean homeShowShortcuts = true;
+    private boolean homeShowQuickTools = true;
+    private boolean isAutoHideBars = true;
+    private int wallpaperDimLevel = 1;                  // 0 = Soft, 1 = Medium, 2 = Deep
     private int currentBarHeightDp = 54;
     private int textZoomPercent = 100;
     private String defaultUserAgent;
@@ -1088,6 +1133,17 @@ public class MainActivity extends AppCompatActivity {
         isForceDarkWeb = prefs.getBoolean("force_dark_web", false);
         isBatterySaver = prefs.getBoolean("battery_saver", true);
         currentTheme = prefs.getString("nova_theme_v48", THEME_OBSIDIAN);
+        homeLayout = prefs.getString("home_layout_v55", HOME_LAYOUT_NOVA);
+        accentOverride = prefs.getString("accent_override_v55", "auto");
+        isBottomAddressBar = prefs.getBoolean("bottom_address_bar_v55", false);
+        uiCornerDp = prefs.getInt("ui_corner_dp_v55", 16);
+        homeGridCols = prefs.getInt("home_grid_cols_v55", 4);
+        homeShowHeader = prefs.getBoolean("home_show_header_v55", true);
+        homeShowStats = prefs.getBoolean("home_show_stats_v55", true);
+        homeShowShortcuts = prefs.getBoolean("home_show_shortcuts_v55", true);
+        homeShowQuickTools = prefs.getBoolean("home_show_quick_tools_v55", true);
+        isAutoHideBars = prefs.getBoolean("auto_hide_bars_v55", true);
+        wallpaperDimLevel = prefs.getInt("wallpaper_dim_v55", 1);
         allowlistDomains = new HashSet<>(prefs.getStringSet("allowlist", new HashSet<>()));
         customBlockedDomains = new HashSet<>(prefs.getStringSet("custom_blocked", new HashSet<>()));
 
@@ -1125,6 +1181,7 @@ public class MainActivity extends AppCompatActivity {
         bottomBar = findViewById(R.id.bottomBar);
         layoutFind = findViewById(R.id.layoutFind);
         layoutSuggestions = findViewById(R.id.layoutSuggestions);
+        webStageContainer = findViewById(R.id.webStageContainer);
         webContainer = findViewById(R.id.webContainer);
         fullscreenVideoContainer = findViewById(R.id.fullscreenVideoContainer);
         tabSwitcherOverlay = findViewById(R.id.tabSwitcherOverlay);
@@ -1147,6 +1204,7 @@ public class MainActivity extends AppCompatActivity {
         btnFindClose = findViewById(R.id.btnFindClose);
 
         applyLiquidGlassTheme();
+        applyToolbarPosition();
 
         // Show innovative first-launch onboarding immediately on Frame 1 (0ms WebView block!)
         final boolean needsOnboarding = !prefs.getBoolean("onboarding_v54_done", false);
@@ -1158,6 +1216,7 @@ public class MainActivity extends AppCompatActivity {
         BG_EXECUTOR.submit(() -> {
             initCoreHashes();
             loadBinaryAndSyncFilterLists(false);
+            cleanupOldUpdateArtifactsAsync();
         });
 
         // IGNITION COLD-START: Paint native Top Bar & Bottom Dock on Frame 1 (~10-20ms),
@@ -1685,7 +1744,10 @@ public class MainActivity extends AppCompatActivity {
 
     private void applyLiquidGlassTheme() {
         StudioPalette pal = getPalette();
-        int accentCol = Color.parseColor(pal.accentHex);
+        int accentCol = Color.parseColor(getEffectiveAccentHex(pal));
+        int barRad = Math.min(24, uiCornerDp + 4);
+        int pillRad = Math.max(8, uiCornerDp - 3);
+        int inputRad = Math.max(10, uiCornerDp);
 
         rootLayout.setBackground(new GradientDrawable(
                 GradientDrawable.Orientation.TL_BR,
@@ -1695,15 +1757,15 @@ public class MainActivity extends AppCompatActivity {
         int barBot = isIncognito ? Color.parseColor(pal.isLight ? "#F2DFD6EE" : "#F0151020") : pal.barBot;
         int rim = isIncognito ? Color.parseColor("#55A78BFA") : pal.rim;
 
-        topBar.setBackground(makeGlassDrawable(barTop, barBot, rim, 20, 1));
-        bottomBar.setBackground(makeGlassDrawable(barTop, barBot, rim, 20, 1));
-        layoutFind.setBackground(makeGlassDrawable(barTop, barBot, rim, 18, 1));
+        topBar.setBackground(makeGlassDrawable(barTop, barBot, rim, barRad, 1));
+        bottomBar.setBackground(makeGlassDrawable(barTop, barBot, rim, barRad, 1));
+        layoutFind.setBackground(makeGlassDrawable(barTop, barBot, rim, Math.max(12, barRad - 2), 1));
 
-        etUrl.setBackground(makeGlassDrawable(pal.inputTop, pal.inputBot, pal.inputRim, 16, 1));
+        etUrl.setBackground(makeGlassDrawable(pal.inputTop, pal.inputBot, pal.inputRim, inputRad, 1));
         etUrl.setTextColor(pal.textPrimary);
         etUrl.setHintTextColor(pal.textMuted);
 
-        etFind.setBackground(makeGlassDrawable(pal.inputTop, pal.inputBot, pal.inputRim, 14, 1));
+        etFind.setBackground(makeGlassDrawable(pal.inputTop, pal.inputBot, pal.inputRim, Math.max(10, inputRad - 2), 1));
         etFind.setTextColor(pal.textPrimary);
         etFind.setHintTextColor(pal.textMuted);
         btnFindNext.setTextColor(accentCol);
@@ -1711,9 +1773,8 @@ public class MainActivity extends AppCompatActivity {
         progressBar.setProgressTintList(ColorStateList.valueOf(accentCol));
         progressBar.setProgressBackgroundTintList(ColorStateList.valueOf(pal.cardRim));
 
-        // Uniform, balanced glass pills across Top Bar & Bottom Dock
         for (View pill : new View[]{btnShield, btnTabs, btnMenu, btnBack, btnForward, btnReload, btnHome, btnBookmarks, btnDownloads}) {
-            pill.setBackground(makeGlassDrawable(pal.pillTop, pal.pillBot, pal.pillRim, 13, 1));
+            pill.setBackground(makeGlassDrawable(pal.pillTop, pal.pillBot, pal.pillRim, pillRad, 1));
         }
 
         btnTabs.setTextColor(pal.textPrimary);
@@ -1734,11 +1795,40 @@ public class MainActivity extends AppCompatActivity {
         updateDownloadDockBadge();
     }
 
+    /** Dynamically switches between Top Address Bar (default) and Bottom Safari-Style One-Handed Bar. */
+    private void applyToolbarPosition() {
+        if (rootLayout == null || topBar == null || webStageContainer == null || bottomBar == null) return;
+        rootLayout.removeAllViews();
+        if (isBottomAddressBar) {
+            rootLayout.addView(webStageContainer);
+            rootLayout.addView(progressBar);
+            rootLayout.addView(layoutFind);
+            rootLayout.addView(topBar);
+            rootLayout.addView(bottomBar);
+        } else {
+            rootLayout.addView(topBar);
+            rootLayout.addView(layoutFind);
+            rootLayout.addView(progressBar);
+            rootLayout.addView(webStageContainer);
+            rootLayout.addView(bottomBar);
+        }
+        if (layoutSuggestions != null && layoutSuggestions.getLayoutParams() instanceof FrameLayout.LayoutParams) {
+            FrameLayout.LayoutParams sLp = (FrameLayout.LayoutParams) layoutSuggestions.getLayoutParams();
+            sLp.gravity = isBottomAddressBar ? Gravity.BOTTOM : Gravity.TOP;
+            layoutSuggestions.setLayoutParams(sLp);
+        }
+        if (updateBubbleContainer != null && updateBubbleContainer.getLayoutParams() instanceof FrameLayout.LayoutParams) {
+            FrameLayout.LayoutParams uLp = (FrameLayout.LayoutParams) updateBubbleContainer.getLayoutParams();
+            uLp.bottomMargin = dp(isBottomAddressBar ? 124 : 66);
+            updateBubbleContainer.setLayoutParams(uLp);
+        }
+    }
+
     private void updateShieldToolbarIcon(boolean insecureHttp) {
         StudioPalette pal = getPalette();
         int col = !isAdBlockEnabled
                 ? Color.parseColor(pal.statusDangerHex)
-                : (insecureHttp ? Color.parseColor(pal.statusWarnHex) : Color.parseColor(pal.accentHex));
+                : (insecureHttp ? Color.parseColor(pal.statusWarnHex) : Color.parseColor(getEffectiveAccentHex(pal)));
         int type = !isAdBlockEnabled ? IC_SHIELD_OFF : (insecureHttp ? IC_SHIELD_WARN : IC_SHIELD);
         btnShield.setImageDrawable(icon(type, col, 19));
     }
@@ -1758,7 +1848,7 @@ public class MainActivity extends AppCompatActivity {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setPadding(dp(13), dp(11), dp(13), dp(11));
-        card.setBackground(makeGlassDrawable(pal.cardTop, pal.cardBot, pal.cardRim, 16, 1));
+        card.setBackground(makeGlassDrawable(pal.cardTop, pal.cardBot, pal.cardRim, uiCornerDp, 1));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.setMargins(0, 0, 0, dp(9));
@@ -1844,7 +1934,7 @@ public class MainActivity extends AppCompatActivity {
 
         if (iconType > 0) {
             ImageView iv = new ImageView(this);
-            iv.setImageDrawable(icon(iconType, Color.parseColor(pal.accentHex), 19));
+            iv.setImageDrawable(icon(iconType, Color.parseColor(getEffectiveAccentHex(pal)), 19));
             LinearLayout.LayoutParams ivLp = new LinearLayout.LayoutParams(dp(22), dp(22));
             ivLp.setMargins(0, 0, dp(9), 0);
             hdr.addView(iv, ivLp);
@@ -2191,7 +2281,7 @@ public class MainActivity extends AppCompatActivity {
         hdr.setPadding(dp(2), 0, dp(2), dp(10));
 
         ImageView ivShield = new ImageView(this);
-        ivShield.setImageDrawable(icon(IC_SHIELD, Color.parseColor(pal.accentHex), 19));
+        ivShield.setImageDrawable(icon(IC_SHIELD, Color.parseColor(getEffectiveAccentHex(pal)), 19));
         LinearLayout.LayoutParams ivLp = new LinearLayout.LayoutParams(dp(22), dp(22));
         ivLp.setMargins(0, 0, dp(9), 0);
         hdr.addView(ivShield, ivLp);
@@ -2503,7 +2593,7 @@ public class MainActivity extends AppCompatActivity {
         int strokeCol = enabled ? pal.modalRim : pal.cardRim;
         b.setTextColor(txtCol);
         b.setBackground(makeGlassDrawable(pal.pillTop, pal.pillBot, strokeCol, 12, 1));
-        b.setCompoundDrawablesWithIntrinsicBounds(icon(icType, enabled ? Color.parseColor(pal.accentHex) : pal.textMuted, 15), null, null, null);
+        b.setCompoundDrawablesWithIntrinsicBounds(icon(icType, enabled ? Color.parseColor(getEffectiveAccentHex(pal)) : pal.textMuted, 15), null, null, null);
     }
 
     private void showCustomBlockDomainDialog() {
@@ -2792,7 +2882,7 @@ public class MainActivity extends AppCompatActivity {
         hdr.setPadding(dp(2), 0, dp(2), dp(12));
 
         ImageView ivMail = new ImageView(this);
-        ivMail.setImageDrawable(icon(IC_MAIL, Color.parseColor(pal.accentHex), 19));
+        ivMail.setImageDrawable(icon(IC_MAIL, Color.parseColor(getEffectiveAccentHex(pal)), 19));
         LinearLayout.LayoutParams ivLp = new LinearLayout.LayoutParams(dp(22), dp(22));
         ivLp.setMargins(0, 0, dp(8), 0);
         hdr.addView(ivMail, ivLp);
@@ -3414,102 +3504,475 @@ public class MainActivity extends AppCompatActivity {
         });
     }
 
-    private void showCustomizeThemeDialog() {
+    private void refreshHomeAndThemeLive() {
+        iconCache.clear();
+        cachedHomeHtml = null;
+        applyLiquidGlassTheme();
+        applyToolbarPosition();
+        WebView wv = getCurrentWebView();
+        if (wv != null && isOnHomePage) {
+            loadNovaHome(wv);
+        }
+    }
+
+    private List<String[]> loadCustomShortcuts() {
+        List<String[]> list = new ArrayList<>();
+        String raw = prefs.getString("custom_shortcuts_v55", "");
+        if (raw.isEmpty()) return list;
+        try {
+            JSONArray arr = new JSONArray(raw);
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = arr.getJSONObject(i);
+                String name = o.optString("name", "").trim();
+                String url = o.optString("url", "").trim();
+                if (!name.isEmpty() && !url.isEmpty()) {
+                    list.add(new String[]{name, url});
+                }
+            }
+        } catch (Exception ignored) {}
+        return list;
+    }
+
+    private void saveCustomShortcuts(List<String[]> items) {
+        try {
+            JSONArray arr = new JSONArray();
+            for (String[] it : items) {
+                JSONObject o = new JSONObject();
+                o.put("name", it[0]);
+                o.put("url", it[1]);
+                arr.put(o);
+            }
+            prefs.edit().putString("custom_shortcuts_v55", arr.toString()).apply();
+            cachedHomeHtml = null;
+        } catch (Exception ignored) {}
+    }
+
+    private void showManageShortcutsDialog() {
         StudioPalette pal = getPalette();
         Dialog dialog = new Dialog(this);
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
 
         LinearLayout outer = createModalOuterContainer();
-        outer.addView(createModalHeader("Themes & Wallpapers", IC_PALETTE, dialog::dismiss));
+        outer.addView(createModalHeader("Manage Favorites", IC_STAR, dialog::dismiss));
+
+        LinearLayout addCard = createGlassCard();
+        addCard.addView(makeSectionLabel("PIN CUSTOM WEBSITE"));
+
+        EditText etName = new EditText(this);
+        etName.setHint("Site Name (e.g. Wikipedia)");
+        etName.setTextColor(pal.textPrimary);
+        etName.setHintTextColor(pal.textMuted);
+        etName.setBackground(makeGlassDrawable(pal.inputTop, pal.inputBot, pal.inputRim, 11, 1));
+        etName.setPadding(dp(12), dp(9), dp(12), dp(9));
+        etName.setSingleLine(true);
+        etName.setTextSize(13f);
+        LinearLayout.LayoutParams nLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(39));
+        nLp.setMargins(0, 0, 0, dp(7));
+        addCard.addView(etName, nLp);
+
+        EditText etUrlIn = new EditText(this);
+        etUrlIn.setHint("URL (e.g. https://wikipedia.org)");
+        etUrlIn.setTextColor(pal.textPrimary);
+        etUrlIn.setHintTextColor(pal.textMuted);
+        etUrlIn.setBackground(makeGlassDrawable(pal.inputTop, pal.inputBot, pal.inputRim, 11, 1));
+        etUrlIn.setPadding(dp(12), dp(9), dp(12), dp(9));
+        etUrlIn.setSingleLine(true);
+        etUrlIn.setTextSize(13f);
+        LinearLayout.LayoutParams uLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(39));
+        uLp.setMargins(0, 0, 0, dp(9));
+        addCard.addView(etUrlIn, uLp);
+
+        LinearLayout btnPin = createCenteredActionPill("Add to Favorites", IC_PLUS, true);
+        addCard.addView(btnPin, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(38)));
+        outer.addView(addCard);
 
         ScrollView sc = new ScrollView(this);
+        sc.setVerticalScrollBarEnabled(false);
+        LinearLayout listBox = new LinearLayout(this);
+        listBox.setOrientation(LinearLayout.VERTICAL);
+        sc.addView(listBox);
+        outer.addView(sc, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        final List<String[]> customList = loadCustomShortcuts();
+        final Runnable[] renderRef = new Runnable[1];
+        renderRef[0] = () -> {
+            listBox.removeAllViews();
+            if (customList.isEmpty()) {
+                LinearLayout empty = createGlassCard();
+                TextView tvE = new TextView(this);
+                tvE.setText("No custom shortcuts pinned yet.\nYour pinned sites appear alongside default icons on both NOVA Studio and iOS Safari homepages.");
+                tvE.setTextColor(pal.textSecondary);
+                tvE.setTextSize(12f);
+                empty.addView(tvE);
+                listBox.addView(empty);
+                return;
+            }
+            for (int i = 0; i < customList.size(); i++) {
+                final String[] item = customList.get(i);
+                LinearLayout card = createGlassCard();
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+
+                LinearLayout col = new LinearLayout(this);
+                col.setOrientation(LinearLayout.VERTICAL);
+
+                TextView tvN = new TextView(this);
+                tvN.setText(item[0]);
+                tvN.setTextColor(pal.textPrimary);
+                tvN.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+                tvN.setTextSize(13f);
+                tvN.setSingleLine(true);
+                col.addView(tvN);
+
+                TextView tvU = new TextView(this);
+                tvU.setText(item[1]);
+                tvU.setTextColor(pal.textMuted);
+                tvU.setTextSize(11f);
+                tvU.setSingleLine(true);
+                tvU.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+                col.addView(tvU);
+
+                row.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                ImageButton btnDel = new ImageButton(this);
+                btnDel.setPadding(0, 0, 0, 0);
+                btnDel.setImageDrawable(icon(IC_CLOSE, pal.textMuted, 13));
+                btnDel.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+                btnDel.setBackground(makeGlassDrawable(pal.pillTop, pal.pillBot, pal.pillRim, 8, 1));
+                btnDel.setOnClickListener(v -> {
+                    customList.remove(item);
+                    saveCustomShortcuts(customList);
+                    refreshHomeAndThemeLive();
+                    renderRef[0].run();
+                });
+                row.addView(btnDel, new LinearLayout.LayoutParams(dp(28), dp(28)));
+                card.addView(row);
+                listBox.addView(card);
+            }
+        };
+
+        btnPin.setOnClickListener(v -> {
+            String nm = etName.getText().toString().trim();
+            String ur = etUrlIn.getText().toString().trim();
+            if (nm.isEmpty() || ur.isEmpty()) {
+                Toast.makeText(this, "Enter both site name and URL", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            if (!ur.startsWith("http://") && !ur.startsWith("https://")) ur = "https://" + ur;
+            customList.add(new String[]{nm, ur});
+            saveCustomShortcuts(customList);
+            refreshHomeAndThemeLive();
+            etName.setText("");
+            etUrlIn.setText("");
+            renderRef[0].run();
+            Toast.makeText(this, "Pinned: " + nm, Toast.LENGTH_SHORT).show();
+        });
+
+        renderRef[0].run();
+        showGlassModal(dialog, outer, true);
+    }
+
+    /** Deep In-Place Customization Studio (iOS Safari Homepage, Bottom Bar, Accents, Shapes, Toggles & Wallpapers). */
+    private void showCustomizeThemeDialog() {
+        Dialog dialog = new Dialog(this);
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+
+        LinearLayout outer = createModalOuterContainer();
+        outer.addView(createModalHeader("Customization Studio", IC_PALETTE, dialog::dismiss));
+
+        ScrollView sc = new ScrollView(this);
+        sc.setVerticalScrollBarEnabled(false);
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
         sc.addView(body);
+        outer.addView(sc, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        LinearLayout themeCard = createGlassCard();
-        themeCard.addView(makeSectionLabel("MINIMAL STUDIO PALETTES"));
+        final Runnable[] rebuildStudioRef = new Runnable[1];
+        rebuildStudioRef[0] = () -> {
+            int savedScrollY = sc.getScrollY();
+            StudioPalette pal = getPalette();
+            int accentCol = Color.parseColor(getEffectiveAccentHex(pal));
+            outer.setBackground(makeGlassDrawable(pal.modalTop, pal.modalBot, pal.modalRim, 22, 1));
+            body.removeAllViews();
 
-        String[][] themes = {
-            {"Obsidian Matte", THEME_OBSIDIAN, "#1A1D24", "#111317", "#F4F4F5"},
-            {"AMOLED Carbon", THEME_CARBON, "#0E0F12", "#000000", "#E4E4E7"},
-            {"Nordic Slate", THEME_SLATE, "#1E293B", "#111827", "#E2E8F0"},
-            {"Warm Titanium", THEME_TITANIUM, "#272320", "#171513", "#E7E5E4"},
-            {"Forest Matte", THEME_SAGE, "#162621", "#0D1714", "#D1FAE5"},
-            {"Minimal Paper", THEME_PAPER, "#FFFFFF", "#EAECEF", "#18181B"}
+            // 1. Homepage Layout Style: NOVA Studio (Default) | iOS Safari
+            LinearLayout layoutCard = createGlassCard();
+            layoutCard.addView(makeSectionLabel("HOMEPAGE THEME STYLE"));
+            LinearLayout layRow = new LinearLayout(this);
+            layRow.setOrientation(LinearLayout.HORIZONTAL);
+
+            boolean isSafari = HOME_LAYOUT_SAFARI.equals(homeLayout);
+            Button btnNovaHome = !isSafari ? createPrimaryButton("NOVA Studio", IC_CHECK) : createSecondaryButton("NOVA Studio", IC_HOME);
+            LinearLayout.LayoutParams l1 = new LinearLayout.LayoutParams(0, dp(40), 1f);
+            l1.setMargins(0, 0, dp(7), 0);
+            btnNovaHome.setOnClickListener(v -> {
+                homeLayout = HOME_LAYOUT_NOVA;
+                prefs.edit().putString("home_layout_v55", homeLayout).apply();
+                refreshHomeAndThemeLive();
+                rebuildStudioRef[0].run();
+            });
+            layRow.addView(btnNovaHome, l1);
+
+            Button btnSafariHome = isSafari ? createPrimaryButton("iOS Safari", IC_CHECK) : createSecondaryButton("iOS Safari", IC_GLOBE);
+            btnSafariHome.setOnClickListener(v -> {
+                homeLayout = HOME_LAYOUT_SAFARI;
+                prefs.edit().putString("home_layout_v55", homeLayout).apply();
+                refreshHomeAndThemeLive();
+                rebuildStudioRef[0].run();
+            });
+            layRow.addView(btnSafariHome, new LinearLayout.LayoutParams(0, dp(40), 1f));
+            layoutCard.addView(layRow);
+
+            // Address Bar Position: Top (Default) | Bottom (Safari One-Handed)
+            TextView tvBarLbl = makeSectionLabel("ADDRESS BAR POSITION");
+            tvBarLbl.setPadding(dp(2), dp(11), 0, dp(6));
+            layoutCard.addView(tvBarLbl);
+
+            LinearLayout barRow = new LinearLayout(this);
+            barRow.setOrientation(LinearLayout.HORIZONTAL);
+            Button btnTopPos = !isBottomAddressBar ? createPrimaryButton("Top Bar", IC_CHECK) : createSecondaryButton("Top Bar", 0);
+            LinearLayout.LayoutParams bp1 = new LinearLayout.LayoutParams(0, dp(38), 1f);
+            bp1.setMargins(0, 0, dp(7), 0);
+            btnTopPos.setOnClickListener(v -> {
+                isBottomAddressBar = false;
+                prefs.edit().putBoolean("bottom_address_bar_v55", false).apply();
+                refreshHomeAndThemeLive();
+                rebuildStudioRef[0].run();
+            });
+            barRow.addView(btnTopPos, bp1);
+
+            Button btnBotPos = isBottomAddressBar ? createPrimaryButton("Bottom (Safari)", IC_CHECK) : createSecondaryButton("Bottom (Safari)", 0);
+            btnBotPos.setOnClickListener(v -> {
+                isBottomAddressBar = true;
+                prefs.edit().putBoolean("bottom_address_bar_v55", true).apply();
+                refreshHomeAndThemeLive();
+                rebuildStudioRef[0].run();
+            });
+            barRow.addView(btnBotPos, new LinearLayout.LayoutParams(0, dp(38), 1f));
+            layoutCard.addView(barRow);
+            body.addView(layoutCard);
+
+            // 2. 6 Minimal Studio Color Palettes
+            LinearLayout themeCard = createGlassCard();
+            themeCard.addView(makeSectionLabel("STUDIO COLOR PALETTES"));
+            String[][] themes = {
+                {"Obsidian Matte", THEME_OBSIDIAN, "#1A1D24", "#111317", "#F4F4F5"},
+                {"AMOLED Carbon", THEME_CARBON, "#0E0F12", "#000000", "#E4E4E7"},
+                {"Nordic Slate", THEME_SLATE, "#1E293B", "#111827", "#E2E8F0"},
+                {"Warm Titanium", THEME_TITANIUM, "#272320", "#171513", "#E7E5E4"},
+                {"Forest Matte", THEME_SAGE, "#162621", "#0D1714", "#D1FAE5"},
+                {"Minimal Paper", THEME_PAPER, "#FFFFFF", "#EAECEF", "#18181B"}
+            };
+            for (int i = 0; i < themes.length; i += 2) {
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                rLp.setMargins(0, 0, 0, dp(7));
+                for (int j = 0; j < 2 && (i + j) < themes.length; j++) {
+                    final String label = themes[i + j][0];
+                    final String key = themes[i + j][1];
+                    boolean isSel = currentTheme.equals(key);
+                    Button btn = createStyledButton(label, isSel ? IC_CHECK : 0,
+                            Color.parseColor(themes[i + j][2]), Color.parseColor(themes[i + j][3]),
+                            isSel ? accentCol : pal.cardRim, Color.parseColor(themes[i + j][4]));
+                    LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(0, dp(40), 1f);
+                    if (j == 0) bLp.setMargins(0, 0, dp(7), 0);
+                    btn.setOnClickListener(v -> {
+                        currentTheme = key;
+                        prefs.edit().putString("nova_theme_v48", key).apply();
+                        refreshHomeAndThemeLive();
+                        rebuildStudioRef[0].run();
+                    });
+                    row.addView(btn, bLp);
+                }
+                themeCard.addView(row, rLp);
+            }
+            body.addView(themeCard);
+
+            // 3. Custom Accent Swatch Overrides
+            LinearLayout accCard = createGlassCard();
+            accCard.addView(makeSectionLabel("ACCENT COLOR SWATCH"));
+            String[][] accents = {
+                {"Auto", "auto", pal.accentHex},
+                {"iOS Blue", "ios_blue", "#0A84FF"},
+                {"Emerald", "emerald", "#34D399"},
+                {"Amber", "amber", "#F59E0B"},
+                {"Rose", "rose", "#F43F5E"},
+                {"Violet", "violet", "#A78BFA"}
+            };
+            for (int i = 0; i < accents.length; i += 3) {
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                if (i == 0) rLp.setMargins(0, 0, 0, dp(6));
+                for (int j = 0; j < 3 && (i + j) < accents.length; j++) {
+                    final String aName = accents[i + j][0];
+                    final String aKey = accents[i + j][1];
+                    int swCol = Color.parseColor(accents[i + j][2]);
+                    boolean sel = accentOverride.equals(aKey);
+                    Button sb = createStyledButton(aName, 0,
+                            pal.pillTop, pal.pillBot,
+                            sel ? swCol : pal.cardRim,
+                            sel ? swCol : pal.textSecondary);
+                    sb.setTextSize(11.8f);
+                    LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(0, dp(36), 1f);
+                    if (j < 2) slp.setMargins(0, 0, dp(6), 0);
+                    sb.setOnClickListener(v -> {
+                        accentOverride = aKey;
+                        prefs.edit().putString("accent_override_v55", aKey).apply();
+                        refreshHomeAndThemeLive();
+                        rebuildStudioRef[0].run();
+                    });
+                    row.addView(sb, slp);
+                }
+                accCard.addView(row, rLp);
+            }
+            body.addView(accCard);
+
+            // 4. Homepage Elements Visibility (Safari Start Page Style Toggles)
+            LinearLayout secCard = createGlassCard();
+            secCard.addView(makeSectionLabel("START PAGE SECTIONS"));
+            addMenuPairRow(secCard,
+                "Header: " + (homeShowHeader ? "ON" : "OFF"), homeShowHeader ? IC_CHECK : IC_CLOSE, () -> {
+                    homeShowHeader = !homeShowHeader;
+                    prefs.edit().putBoolean("home_show_header_v55", homeShowHeader).apply();
+                    refreshHomeAndThemeLive();
+                    rebuildStudioRef[0].run();
+                },
+                "Privacy Card: " + (homeShowStats ? "ON" : "OFF"), homeShowStats ? IC_CHECK : IC_CLOSE, () -> {
+                    homeShowStats = !homeShowStats;
+                    prefs.edit().putBoolean("home_show_stats_v55", homeShowStats).apply();
+                    refreshHomeAndThemeLive();
+                    rebuildStudioRef[0].run();
+                });
+            addMenuPairRow(secCard,
+                "Favorites: " + (homeShowShortcuts ? "ON" : "OFF"), homeShowShortcuts ? IC_CHECK : IC_CLOSE, () -> {
+                    homeShowShortcuts = !homeShowShortcuts;
+                    prefs.edit().putBoolean("home_show_shortcuts_v55", homeShowShortcuts).apply();
+                    refreshHomeAndThemeLive();
+                    rebuildStudioRef[0].run();
+                },
+                "Quick Tools: " + (homeShowQuickTools ? "ON" : "OFF"), homeShowQuickTools ? IC_CHECK : IC_CLOSE, () -> {
+                    homeShowQuickTools = !homeShowQuickTools;
+                    prefs.edit().putBoolean("home_show_quick_tools_v55", homeShowQuickTools).apply();
+                    refreshHomeAndThemeLive();
+                    rebuildStudioRef[0].run();
+                });
+
+            LinearLayout btnFavs = createCenteredActionPill("Manage Custom Favorites (" + loadCustomShortcuts().size() + " Pinned)", IC_STAR, false);
+            btnFavs.setOnClickListener(v -> {
+                dialog.dismiss();
+                showManageShortcutsDialog();
+            });
+            secCard.addView(btnFavs, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(38)));
+            body.addView(secCard);
+
+            // 5. Interface Geometry, Grid Density & Behavior
+            LinearLayout geoCard = createGlassCard();
+            geoCard.addView(makeSectionLabel("SHAPE, DENSITY & SCROLL"));
+
+            LinearLayout cornerRow = new LinearLayout(this);
+            cornerRow.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams crLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            crLp.setMargins(0, 0, 0, dp(7));
+            String[] cLbls = {"Sharp", "Rounded", "Pill"};
+            int[] cVals = {10, 16, 22};
+            for (int i = 0; i < 3; i++) {
+                final int cv = cVals[i];
+                boolean sel = (uiCornerDp == cv);
+                Button cb = sel ? createPrimaryButton(cLbls[i], 0) : createSecondaryButton(cLbls[i], 0);
+                cb.setGravity(Gravity.CENTER);
+                LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, dp(36), 1f);
+                if (i < 2) clp.setMargins(0, 0, dp(6), 0);
+                cb.setOnClickListener(v -> {
+                    uiCornerDp = cv;
+                    prefs.edit().putInt("ui_corner_dp_v55", cv).apply();
+                    refreshHomeAndThemeLive();
+                    rebuildStudioRef[0].run();
+                });
+                cornerRow.addView(cb, clp);
+            }
+            geoCard.addView(cornerRow, crLp);
+
+            addMenuPairRow(geoCard,
+                "Grid: " + homeGridCols + " Columns", IC_LINK, () -> {
+                    homeGridCols = (homeGridCols == 4) ? 5 : 4;
+                    prefs.edit().putInt("home_grid_cols_v55", homeGridCols).apply();
+                    refreshHomeAndThemeLive();
+                    rebuildStudioRef[0].run();
+                },
+                "Auto-Hide: " + (isAutoHideBars ? "ON" : "OFF"), IC_BOLT, () -> {
+                    isAutoHideBars = !isAutoHideBars;
+                    prefs.edit().putBoolean("auto_hide_bars_v55", isAutoHideBars).apply();
+                    if (!isAutoHideBars) animateBarsToDp(isOnHomePage ? 54 : 46);
+                    rebuildStudioRef[0].run();
+                });
+            body.addView(geoCard);
+
+            // 6. Custom Gallery Wallpaper + Dim Control
+            LinearLayout wpCard = createGlassCard();
+            wpCard.addView(makeSectionLabel("BACKGROUND WALLPAPER & DIM"));
+
+            LinearLayout dimRow = new LinearLayout(this);
+            dimRow.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams dmLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            dmLp.setMargins(0, 0, 0, dp(8));
+            String[] dLbls = {"Dim: Soft", "Dim: Med", "Dim: Deep"};
+            for (int i = 0; i < 3; i++) {
+                final int dv = i;
+                boolean sel = (wallpaperDimLevel == dv);
+                Button db = sel ? createPrimaryButton(dLbls[i], 0) : createSecondaryButton(dLbls[i], 0);
+                db.setTextSize(11.5f);
+                db.setGravity(Gravity.CENTER);
+                LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(0, dp(35), 1f);
+                if (i < 2) dlp.setMargins(0, 0, dp(6), 0);
+                db.setOnClickListener(v -> {
+                    wallpaperDimLevel = dv;
+                    prefs.edit().putInt("wallpaper_dim_v55", dv).apply();
+                    refreshHomeAndThemeLive();
+                    rebuildStudioRef[0].run();
+                });
+                dimRow.addView(db, dlp);
+            }
+            wpCard.addView(dimRow, dmLp);
+
+            LinearLayout wpBtnRow = new LinearLayout(this);
+            wpBtnRow.setOrientation(LinearLayout.HORIZONTAL);
+
+            LinearLayout btnPickWp = createCenteredActionPill("Pick Wallpaper", IC_IMAGE, true);
+            LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(0, dp(39), 1.2f);
+            pLp.setMargins(0, 0, dp(7), 0);
+            btnPickWp.setOnClickListener(v -> {
+                dialog.dismiss();
+                wallpaperPickerLauncher.launch("image/*");
+            });
+            wpBtnRow.addView(btnPickWp, pLp);
+
+            Button btnClearWp = createDangerButton("Reset", IC_TRASH);
+            btnClearWp.setGravity(Gravity.CENTER);
+            btnClearWp.setOnClickListener(v -> {
+                cachedWallpaperB64 = null;
+                BG_EXECUTOR.submit(() -> {
+                    File wpFile = new File(getFilesDir(), "nova_home_wallpaper.b64");
+                    if (wpFile.exists()) wpFile.delete();
+                });
+                refreshHomeAndThemeLive();
+                Toast.makeText(this, "Wallpaper reset", Toast.LENGTH_SHORT).show();
+            });
+            wpBtnRow.addView(btnClearWp, new LinearLayout.LayoutParams(0, dp(39), 0.8f));
+            wpCard.addView(wpBtnRow);
+            body.addView(wpCard);
+
+            sc.post(() -> sc.scrollTo(0, savedScrollY));
         };
 
-        for (int i = 0; i < themes.length; i += 2) {
-            LinearLayout row = new LinearLayout(this);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            rLp.setMargins(0, 0, 0, dp(7));
-
-            for (int j = 0; j < 2 && (i + j) < themes.length; j++) {
-                final String label = themes[i + j][0];
-                final String key = themes[i + j][1];
-                final int c1 = Color.parseColor(themes[i + j][2]);
-                final int c2 = Color.parseColor(themes[i + j][3]);
-                final int txtCol = Color.parseColor(themes[i + j][4]);
-                boolean isSel = currentTheme.equals(key);
-                int strokeCol = isSel ? Color.parseColor(pal.accentHex) : pal.cardRim;
-
-                Button btn = createStyledButton(label, isSel ? IC_CHECK : 0, c1, c2, strokeCol, txtCol);
-                LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(0, dp(42), 1f);
-                if (j == 0) bLp.setMargins(0, 0, dp(7), 0);
-                btn.setOnClickListener(v -> {
-                    currentTheme = key;
-                    prefs.edit().putString("nova_theme_v48", key).apply();
-                    iconCache.clear();
-                    applyLiquidGlassTheme();
-                    WebView wv = getCurrentWebView();
-                    if (wv != null && isOnHomePage) loadNovaHome(wv);
-                    dialog.dismiss();
-                    Toast.makeText(this, "Theme: " + label, Toast.LENGTH_SHORT).show();
-                });
-                row.addView(btn, bLp);
-            }
-            themeCard.addView(row, rLp);
-        }
-        body.addView(themeCard);
-
-        LinearLayout wpCard = createGlassCard();
-        wpCard.addView(makeSectionLabel("CUSTOM HOMEPAGE WALLPAPER"));
-
-        TextView tvWpSub = new TextView(this);
-        tvWpSub.setText("Select an image from your gallery to display softly behind the frosted start page.");
-        tvWpSub.setTextColor(pal.textSecondary);
-        tvWpSub.setTextSize(12f);
-        tvWpSub.setPadding(0, 0, 0, dp(10));
-        wpCard.addView(tvWpSub);
-
-        Button btnPickWp = createPrimaryButton("Choose Image from Gallery", IC_IMAGE);
-        LinearLayout.LayoutParams pickLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(40));
-        pickLp.setMargins(0, 0, 0, dp(7));
-        btnPickWp.setOnClickListener(v -> {
-            dialog.dismiss();
-            wallpaperPickerLauncher.launch("image/*");
-        });
-        wpCard.addView(btnPickWp, pickLp);
-
-        Button btnClearWp = createDangerButton("Reset Wallpaper", IC_TRASH);
-        btnClearWp.setOnClickListener(v -> {
-            cachedWallpaperB64 = null;
-            BG_EXECUTOR.submit(() -> {
-                File wpFile = new File(getFilesDir(), "nova_home_wallpaper.b64");
-                if (wpFile.exists()) wpFile.delete();
-            });
-            Toast.makeText(this, "Wallpaper reset", Toast.LENGTH_SHORT).show();
-            WebView wv = getCurrentWebView();
-            if (wv != null && isOnHomePage) loadNovaHome(wv);
-            dialog.dismiss();
-        });
-        wpCard.addView(btnClearWp, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(38)));
-        body.addView(wpCard);
-
-        outer.addView(sc);
-        showGlassModal(dialog, outer, false);
+        rebuildStudioRef[0].run();
+        showGlassModal(dialog, outer, true);
     }
 
     private void saveCustomWallpaperFromUri(Uri uri) {
@@ -3536,6 +3999,7 @@ public class MainActivity extends AppCompatActivity {
                     fw.write(b64);
                 }
                 uiHandler.post(() -> {
+                    cachedHomeHtml = null;
                     Toast.makeText(this, "Custom wallpaper applied", Toast.LENGTH_SHORT).show();
                     WebView wv = getCurrentWebView();
                     if (wv != null && isOnHomePage) loadNovaHome(wv);
@@ -3550,7 +4014,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     // =========================================================================
-    // MINIMALIST PROFESSIONAL HOMEPAGE (EXACT LAYOUT, LIVE RULE COUNTERS)
+    // DUAL START PAGE ENGINE: NOVA STUDIO (DEFAULT) + OPTIONAL iOS SAFARI THEME
     // =========================================================================
 
     private static final String SVG_GOOGLE = "<svg viewBox='0 0 24 24' width='22' height='22'><path fill='#4285F4' d='M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z'/><path fill='#34A853' d='M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z'/><path fill='#FBBC05' d='M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l3.66-2.84z'/><path fill='#EA4335' d='M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z'/></svg>";
@@ -3560,6 +4024,18 @@ public class MainActivity extends AppCompatActivity {
     private static final String SVG_REDDIT = "<svg viewBox='0 0 24 24' width='22' height='22'><circle cx='12' cy='12' r='10' fill='#EA580C'/><circle cx='9.2' cy='12.5' r='1.3' fill='#FFFFFF'/><circle cx='14.8' cy='12.5' r='1.3' fill='#FFFFFF'/><path fill='none' stroke='#FFFFFF' stroke-width='1.6' stroke-linecap='round' d='M9 15.8c1.8 1.2 4.2 1.2 6 0M12 8.5l1.2-3.2 2.6.6'/><circle cx='16.5' cy='6.1' r='1.1' fill='#FFFFFF'/></svg>";
     private static final String SVG_SPEED = "<svg viewBox='0 0 24 24' width='22' height='22' fill='none' stroke='#D97706' stroke-width='1.9' stroke-linecap='round'><path d='M4.5 17.5A9 9 0 1 1 19.5 17.5'/><line x1='12' y1='13' x2='16.5' y2='8.5'/><circle cx='12' cy='13' r='1.6' fill='#D97706'/></svg>";
 
+    private String escapeHtml(String s) {
+        if (s == null) return "";
+        return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("'", "&#39;").replace("\"", "&quot;");
+    }
+
+    private String getTimeGreeting() {
+        int hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY);
+        if (hour < 12) return "Good Morning";
+        if (hour < 17) return "Good Afternoon";
+        return "Good Evening";
+    }
+
     private void loadNovaHome(WebView webView) {
         isOnHomePage = true;
         tabHomeState.put(webView, true);
@@ -3568,7 +4044,13 @@ public class MainActivity extends AppCompatActivity {
         String formattedRules = String.format(Locale.US, "%,d", rulesCount);
 
         String customWpB64 = wallpaperLoaded ? cachedWallpaperB64 : null;
-        String cacheKey = currentTheme + "|" + searchEngineName + "|" + (customWpB64 != null ? customWpB64.hashCode() : 0);
+        String customScRaw = prefs.getString("custom_shortcuts_v55", "");
+        String cacheKey = currentTheme + "|" + homeLayout + "|" + accentOverride + "|" + searchEngineName
+                + "|" + uiCornerDp + "|" + homeGridCols + "|" + wallpaperDimLevel
+                + "|" + homeShowHeader + "|" + homeShowStats + "|" + homeShowShortcuts + "|" + homeShowQuickTools
+                + "|" + customScRaw.hashCode()
+                + "|" + (customWpB64 != null ? customWpB64.hashCode() : 0);
+
         if (cachedHomeHtml != null && cacheKey.equals(cachedHomeHtmlKey)) {
             webView.loadDataWithBaseURL("https://nova.browser", cachedHomeHtml, "text/html", "UTF-8", null);
             setUrlBarTextSilently("");
@@ -3578,73 +4060,195 @@ public class MainActivity extends AppCompatActivity {
             uiHandler.postDelayed(this::pushLiveStatsToHomeAndShield, 60);
             return;
         }
+
+        String dimTop = wallpaperDimLevel == 0 ? "0.28" : (wallpaperDimLevel == 2 ? "0.74" : "0.52");
+        String dimBot = wallpaperDimLevel == 0 ? "0.44" : (wallpaperDimLevel == 2 ? "0.86" : "0.70");
         String bgCss = (customWpB64 != null && !customWpB64.isEmpty())
-                ? "linear-gradient(rgba(9,10,12,0.58),rgba(9,10,12,0.74)),url('data:image/jpeg;base64," + customWpB64 + "') center/cover no-repeat fixed"
+                ? "linear-gradient(rgba(9,10,12," + dimTop + "),rgba(9,10,12," + dimBot + ")),url('data:image/jpeg;base64," + customWpB64 + "') center/cover no-repeat fixed"
                 : pal.homeBgCss;
 
         boolean darkText = pal.isLight && customWpB64 == null;
-        String glass = darkText ? pal.homeGlassCss : "rgba(255,255,255,0.055)";
-        String border = darkText ? pal.homeBorderCss : "rgba(255,255,255,0.11)";
+        String glass = darkText ? pal.homeGlassCss : "rgba(255,255,255,0.06)";
+        String border = darkText ? pal.homeBorderCss : "rgba(255,255,255,0.12)";
         String text = darkText ? "#111318" : "#F4F4F5";
         String sub = darkText ? "#52525B" : "#A1A1AA";
-        String muted = darkText ? "#71717A" : "#71717A";
-        String accent = darkText ? "#18181B" : pal.accentHex;
+        String muted = "#71717A";
+        String effAccent = getEffectiveAccentHex(pal);
+        String accent = (darkText && "auto".equals(accentOverride)) ? "#18181B" : effAccent;
         String accent2 = darkText ? "#52525B" : pal.accentSecondaryHex;
-        String goBg = darkText ? "#18181B" : pal.accentHex;
-        String goFg = darkText ? "#FFFFFF" : pal.accentOnTextHex;
+        String goBg = (darkText && "auto".equals(accentOverride)) ? "#18181B" : effAccent;
+        String goFg = (darkText && "auto".equals(accentOverride)) ? "#FFFFFF" : getEffectiveAccentOnTextHex(pal);
 
         String svgShield = "<svg viewBox='0 0 24 24' width='22' height='22' fill='none' stroke='" + accent + "' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'><path d='M12 3l8 3.5v5.5c0 4.8-3.4 8.4-8 9.8-4.6-1.4-8-5-8-9.8V6.5L12 3z'/><path d='M8.5 12.2l2.4 2.4 4.6-4.8'/></svg>";
         String svgGithub = "<svg viewBox='0 0 24 24' width='22' height='22' fill='" + text + "'><path d='M12 2C6.48 2 2 6.58 2 12.26c0 4.53 2.87 8.37 6.84 9.73.5.09.68-.22.68-.49 0-.24-.01-.88-.01-1.73-2.78.62-3.37-1.37-3.37-1.37-.45-1.18-1.11-1.5-1.11-1.5-.91-.64.07-.63.07-.63 1 .07 1.53 1.06 1.53 1.06.9 1.57 2.35 1.12 2.92.85.09-.66.35-1.12.63-1.38-2.22-.26-4.56-1.14-4.56-5.08 0-1.12.39-2.04 1.03-2.76-.1-.26-.45-1.3.1-2.71 0 0 .84-.28 2.75 1.05A9.35 9.35 0 0 1 12 6.84c.85 0 1.71.12 2.51.35 1.91-1.33 2.75-1.05 2.75-1.05.55 1.41.2 2.45.1 2.71.64.72 1.03 1.64 1.03 2.76 0 3.95-2.34 4.82-4.57 5.07.36.32.68.94.68 1.9 0 1.37-.01 2.48-.01 2.82 0 .27.18.59.69.49A10.22 10.22 0 0 0 22 12.26C22 6.58 17.52 2 12 2z'/></svg>";
         String svgPalette = "<svg viewBox='0 0 24 24' width='16' height='16' fill='none' stroke='" + sub + "' stroke-width='1.9'><circle cx='12' cy='12' r='9'/><circle cx='9' cy='9.5' r='1.2' fill='" + sub + "'/><circle cx='15' cy='9.5' r='1.2' fill='" + sub + "'/><circle cx='9.5' cy='14.5' r='1.2' fill='" + sub + "'/></svg>";
         String svgMail = "<svg viewBox='0 0 24 24' width='16' height='16' fill='none' stroke='" + sub + "' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'><rect x='3' y='5' width='18' height='14' rx='2'/><path d='M3.5 6.5l8.5 6.5 8.5-6.5'/></svg>";
+        String svgDownload = "<svg viewBox='0 0 24 24' width='16' height='16' fill='none' stroke='" + sub + "' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'><line x1='12' y1='4' x2='12' y2='15'/><polyline points='7.5,11 12,15.5 16.5,11'/><path d='M4.5 16.5v3h15v-3'/></svg>";
+        String svgHistory = "<svg viewBox='0 0 24 24' width='16' height='16' fill='none' stroke='" + sub + "' stroke-width='1.9' stroke-linecap='round'><circle cx='12' cy='12' r='8.5'/><polyline points='12,7.5 12,12 15.5,14'/></svg>";
 
-        StringBuilder html = new StringBuilder(3400);
-        html.append("<!DOCTYPE html><html><head><meta name='viewport' content='width=device-width, initial-scale=1.0'>")
-            .append("<style>*{box-sizing:border-box;-webkit-tap-highlight-color:transparent;}")
-            .append("body{margin:0;min-height:100vh;padding:28px 14px 28px;font-family:-apple-system,Roboto,sans-serif;background:").append(bgCss).append(";color:").append(text).append(";text-align:center;}")
-            .append(".logo{font-size:28px;font-weight:800;letter-spacing:4.5px;background:linear-gradient(135deg,").append(accent).append(",").append(accent2).append(");-webkit-background-clip:text;-webkit-text-fill-color:transparent;margin-top:6px;}")
-            .append(".tag{font-size:11.5px;color:").append(sub).append(";margin:6px 0 22px;letter-spacing:0.35px;}")
-            .append(".glass{background:").append(glass).append(";border:1px solid ").append(border).append(";box-shadow:0 4px 18px rgba(0,0,0,0.16);}")
-            .append(".search-box{display:flex;align-items:center;border-radius:22px;padding:5px 7px 5px 12px;margin:0 auto 18px;max-width:480px;}")
-            .append(".search-box input{flex:1;background:transparent;border:none;color:").append(text).append(";font-size:14.5px;outline:none;padding:8px 6px;}")
-            .append(".search-box input::placeholder{color:").append(muted).append(";}")
-            .append(".search-box button{background:").append(goBg).append(";color:").append(goFg).append(";border:none;border-radius:16px;padding:8px 18px;font-weight:700;font-size:12.5px;letter-spacing:0.4px;}")
-            .append(".stats{display:flex;justify-content:space-around;border-radius:18px;padding:13px 6px;margin:0 auto 18px;max-width:480px;}")
-            .append(".stat-num{font-size:15.5px;font-weight:700;color:").append(text).append(";}")
-            .append(".stat-lbl{font-size:10px;color:").append(sub).append(";margin-top:3px;}")
-            .append(".grid{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;max-width:480px;margin:0 auto 20px;}")
-            .append(".tile{padding:14px 6px;border-radius:16px;text-decoration:none;color:").append(text).append(";font-size:11.5px;font-weight:500;display:flex;flex-direction:column;align-items:center;gap:8px;}")
-            .append(".quick-row{display:flex;gap:10px;max-width:480px;margin:0 auto;}")
-            .append(".qbtn{flex:1;padding:12px 10px;border-radius:16px;color:").append(text).append(";font-size:12.5px;font-weight:500;border:none;display:flex;align-items:center;justify-content:center;gap:8px;}")
-            .append("</style></head><body>")
-            .append("<div class='logo'>").append(BrandConfig.HOME_WORDMARK).append("</div>")
-            .append("<div class='tag'>Shield v7 &bull; <span id='nova-tag-rules'>").append(formattedRules).append("</span> Filter Rules &bull; 4x Turbo Engine</div>")
-            .append("<form class='search-box glass' onsubmit=\"var q=document.getElementById('q').value.trim();if(q){window.location.href='").append(searchEngineUrl).append("'+encodeURIComponent(q);}return false;\">")
-            .append("<input id='q' type='text' placeholder='Search with ").append(searchEngineName).append(" or enter URL...'/>")
-            .append("<button type='submit'>GO</button></form>")
-            .append("<div class='stats glass' onclick='window.NovaShield.openShieldPage()'>")
-            .append("<div><div class='stat-num' id='nova-stat-session'>").append(sessionBlockedCount).append("</div><div class='stat-lbl'>Session Blocked</div></div>")
-            .append("<div><div class='stat-num' id='nova-stat-total'>").append(adsBlockedCount + trackersBlockedCount).append("</div><div class='stat-lbl'>Total Blocked</div></div>")
-            .append("<div><div class='stat-num' id='nova-stat-rules'>").append(formattedRules).append("</div><div class='stat-lbl'>Active Rules</div></div>")
-            .append("<div><div class='stat-num' id='nova-stat-ram'>").append(getRamUsageMb()).append("</div><div class='stat-lbl'>Heap Used</div></div>")
-            .append("</div>")
-            .append("<div class='grid'>")
-            .append("<a class='tile glass' href='https://www.google.com'>").append(SVG_GOOGLE).append("Google</a>")
-            .append("<a class='tile glass' href='https://m.youtube.com'>").append(SVG_YOUTUBE).append("YouTube</a>")
-            .append("<a class='tile glass' href='https://open.spotify.com'>").append(SVG_SPOTIFY).append("Spotify</a>")
-            .append("<a class='tile glass' href='https://adblock.turtlecute.org'>").append(svgShield).append("AdTest</a>")
-            .append("<a class='tile glass' href='https://github.com/shahalamlaskarofficial'>").append(svgGithub).append("GitHub</a>")
-            .append("<a class='tile glass' href='https://chatgpt.com'>").append(SVG_AI).append("ChatGPT</a>")
-            .append("<a class='tile glass' href='https://www.reddit.com'>").append(SVG_REDDIT).append("Reddit</a>")
-            .append("<a class='tile glass' href='https://fast.com'>").append(SVG_SPEED).append("Speed</a>")
-            .append("</div>")
-            .append("<div class='quick-row'>")
-            .append("<button class='qbtn glass' onclick='window.NovaShield.openCustomizePage()'>").append(svgPalette).append("Themes &amp; Wallpaper</button>")
-            .append("<button class='qbtn glass' onclick='window.NovaShield.openTempMailPage()'>").append(svgMail).append("Temp Mail</button>")
-            .append("</div></body></html>");
+        List<String[]> customShortcuts = loadCustomShortcuts();
+        StringBuilder html = new StringBuilder(4600);
+
+        if (HOME_LAYOUT_SAFARI.equals(homeLayout)) {
+            // =================================================================
+            // OPTIONAL iOS SAFARI START PAGE THEME (Frosted Squircles & Privacy Report)
+            // =================================================================
+            String squircleBg = darkText ? "rgba(255,255,255,0.88)" : "rgba(255,255,255,0.11)";
+            String safariCardBg = darkText ? "rgba(255,255,255,0.82)" : "rgba(255,255,255,0.08)";
+            String safariBorder = darkText ? "rgba(17,19,24,0.08)" : "rgba(255,255,255,0.14)";
+            int sqRadius = Math.max(12, Math.min(24, uiCornerDp + 2));
+
+            html.append("<!DOCTYPE html><html><head><meta name='viewport' content='width=device-width, initial-scale=1.0'>")
+                .append("<style>*{box-sizing:border-box;-webkit-tap-highlight-color:transparent;}")
+                .append("body{margin:0;min-height:100vh;padding:20px 18px 26px;font-family:-apple-system,'SF Pro Display',Roboto,sans-serif;background:").append(bgCss).append(";color:").append(text).append(";text-align:left;}")
+                .append(".wrap{max-width:480px;margin:0 auto;}")
+                .append(".sf-top{display:flex;justify-content:space-between;align-items:flex-end;margin:2px 0 18px;}")
+                .append(".sf-title{font-size:29px;font-weight:700;letter-spacing:-0.6px;line-height:1.1;}")
+                .append(".sf-greet{font-size:12px;color:").append(sub).append(";font-weight:500;margin-bottom:3px;}")
+                .append(".sf-pill{font-size:11px;font-weight:600;color:").append(accent).append(";background:").append(safariCardBg).append(";border:1px solid ").append(safariBorder).append(";padding:5px 11px;border-radius:14px;}")
+                .append(".sf-search{display:flex;align-items:center;background:").append(safariCardBg).append(";border:1px solid ").append(safariBorder).append(";border-radius:16px;padding:4px 6px 4px 12px;margin-bottom:22px;box-shadow:0 4px 18px rgba(0,0,0,0.14);}")
+                .append(".sf-search input{flex:1;background:transparent;border:none;color:").append(text).append(";font-size:14.5px;outline:none;padding:8px 6px;}")
+                .append(".sf-search input::placeholder{color:").append(muted).append(";}")
+                .append(".sf-search button{background:").append(goBg).append(";color:").append(goFg).append(";border:none;border-radius:12px;padding:7px 14px;font-weight:600;font-size:12.5px;}")
+                .append(".sec-hdr{font-size:16px;font-weight:700;letter-spacing:-0.2px;margin:0 0 12px 2px;display:flex;justify-content:space-between;align-items:center;}")
+                .append(".sec-sub{font-size:11.5px;font-weight:500;color:").append(sub).append(";}")
+                .append(".fav-grid{display:grid;grid-template-columns:repeat(").append(homeGridCols).append(",1fr);gap:14px 10px;margin-bottom:24px;}")
+                .append(".fav-item{text-decoration:none;color:").append(text).append(";display:flex;flex-direction:column;align-items:center;gap:6px;}")
+                .append(".sq{width:58px;height:58px;border-radius:").append(sqRadius).append("px;background:").append(squircleBg).append(";border:1px solid ").append(safariBorder).append(";display:flex;align-items:center;justify-content:center;box-shadow:0 6px 16px rgba(0,0,0,0.16);}")
+                .append(".sq-mono{font-size:21px;font-weight:700;color:").append(accent).append(";}")
+                .append(".fav-lbl{font-size:11.5px;font-weight:500;color:").append(text).append(";max-width:68px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:center;}")
+                .append(".priv-card{display:flex;align-items:center;gap:14px;background:").append(safariCardBg).append(";border:1px solid ").append(safariBorder).append(";border-radius:").append(uiCornerDp).append("px;padding:14px 16px;margin-bottom:22px;box-shadow:0 4px 18px rgba(0,0,0,0.14);}")
+                .append(".priv-icon{width:42px;height:42px;border-radius:12px;background:").append(squircleBg).append(";border:1px solid ").append(safariBorder).append(";display:flex;align-items:center;justify-content:center;flex-shrink:0;}")
+                .append(".priv-num{font-size:22px;font-weight:700;line-height:1.1;color:").append(text).append(";}")
+                .append(".priv-txt{font-size:12px;color:").append(sub).append(";line-height:1.35;margin-top:2px;}")
+                .append(".qa-row{display:flex;gap:8px;margin-bottom:22px;}")
+                .append(".qa-btn{flex:1;display:flex;align-items:center;justify-content:center;gap:6px;background:").append(safariCardBg).append(";border:1px solid ").append(safariBorder).append(";border-radius:14px;padding:11px 8px;color:").append(text).append(";font-size:12px;font-weight:600;}")
+                .append(".sf-edit-wrap{display:flex;justify-content:flex-end;margin-top:4px;}")
+                .append(".sf-edit{background:").append(safariCardBg).append(";border:1px solid ").append(safariBorder).append(";color:").append(text).append(";border-radius:18px;padding:8px 20px;font-size:12.5px;font-weight:600;}")
+                .append("</style></head><body><div class='wrap'>");
+
+            if (homeShowHeader) {
+                html.append("<div class='sf-top'><div><div class='sf-greet'>").append(getTimeGreeting()).append(" &bull; ").append(BrandConfig.SHORT_NAME).append("</div>")
+                    .append("<div class='sf-title'>Start Page</div></div>")
+                    .append("<div class='sf-pill' onclick='window.NovaShield.openShieldPage()'><span id='nova-stat-ram'>").append(getRamUsageMb()).append("</span></div></div>");
+            }
+
+            html.append("<form class='sf-search' onsubmit=\"var q=document.getElementById('q').value.trim();if(q){window.location.href='").append(searchEngineUrl).append("'+encodeURIComponent(q);}return false;\">")
+                .append("<input id='q' type='text' placeholder='Search ").append(searchEngineName).append(" or enter website'/>")
+                .append("<button type='submit'>Go</button></form>");
+
+            if (homeShowShortcuts) {
+                html.append("<div class='sec-hdr'><span>Favorites</span><span class='sec-sub' onclick='window.NovaShield.openCustomizePage()'>Customize</span></div>")
+                    .append("<div class='fav-grid'>")
+                    .append("<a class='fav-item' href='https://www.google.com'><div class='sq'>").append(SVG_GOOGLE).append("</div><span class='fav-lbl'>Google</span></a>")
+                    .append("<a class='fav-item' href='https://m.youtube.com'><div class='sq'>").append(SVG_YOUTUBE).append("</div><span class='fav-lbl'>YouTube</span></a>")
+                    .append("<a class='fav-item' href='https://open.spotify.com'><div class='sq'>").append(SVG_SPOTIFY).append("</div><span class='fav-lbl'>Spotify</span></a>")
+                    .append("<a class='fav-item' href='https://adblock.turtlecute.org'><div class='sq'>").append(svgShield).append("</div><span class='fav-lbl'>AdTest</span></a>")
+                    .append("<a class='fav-item' href='https://github.com/shahalamlaskarofficial'><div class='sq'>").append(svgGithub).append("</div><span class='fav-lbl'>GitHub</span></a>")
+                    .append("<a class='fav-item' href='https://chatgpt.com'><div class='sq'>").append(SVG_AI).append("</div><span class='fav-lbl'>ChatGPT</span></a>")
+                    .append("<a class='fav-item' href='https://www.reddit.com'><div class='sq'>").append(SVG_REDDIT).append("</div><span class='fav-lbl'>Reddit</span></a>")
+                    .append("<a class='fav-item' href='https://fast.com'><div class='sq'>").append(SVG_SPEED).append("</div><span class='fav-lbl'>Speed</span></a>");
+                for (String[] cs : customShortcuts) {
+                    String safeName = escapeHtml(cs[0]);
+                    String safeUrl = escapeHtml(cs[1]);
+                    String initial = safeName.substring(0, 1).toUpperCase(Locale.US);
+                    html.append("<a class='fav-item' href='").append(safeUrl).append("'><div class='sq'><span class='sq-mono'>").append(initial).append("</span></div><span class='fav-lbl'>").append(safeName).append("</span></a>");
+                }
+                html.append("</div>");
+            }
+
+            if (homeShowStats) {
+                html.append("<div class='sec-hdr'><span>Privacy Report</span><span class='sec-sub'><span id='nova-tag-rules'>").append(formattedRules).append("</span> rules</span></div>")
+                    .append("<div class='priv-card' onclick='window.NovaShield.openShieldPage()'>")
+                    .append("<div class='priv-icon'>").append(svgShield).append("</div>")
+                    .append("<div style='flex:1;'><div class='priv-num'><span id='nova-stat-total'>").append(adsBlockedCount + trackersBlockedCount).append("</span></div>")
+                    .append("<div class='priv-txt'>Trackers &amp; ads blocked (<span id='nova-stat-session'>").append(sessionBlockedCount).append("</span> this session) &bull; <span id='nova-stat-rules'>").append(formattedRules).append("</span> active rules</div></div>")
+                    .append("<div style='color:").append(muted).append(";font-size:18px;font-weight:600;'>&rsaquo;</div></div>");
+            }
+
+            if (homeShowQuickTools) {
+                html.append("<div class='qa-row'>")
+                    .append("<button class='qa-btn' onclick='window.NovaShield.openTempMailPage()'>").append(svgMail).append("Temp Mail</button>")
+                    .append("<button class='qa-btn' onclick='window.NovaShield.openDownloadsPage()'>").append(svgDownload).append("Downloads</button>")
+                    .append("<button class='qa-btn' onclick='window.NovaShield.openHistoryPage()'>").append(svgHistory).append("History</button>")
+                    .append("</div>");
+            }
+
+            html.append("<div class='sf-edit-wrap'><button class='sf-edit' onclick='window.NovaShield.openCustomizePage()'>Edit</button></div>")
+                .append("</div></body></html>");
+
+        } else {
+            // =================================================================
+            // DEFAULT NOVA STUDIO HOMEPAGE (Respects All New Customizations)
+            // =================================================================
+            html.append("<!DOCTYPE html><html><head><meta name='viewport' content='width=device-width, initial-scale=1.0'>")
+                .append("<style>*{box-sizing:border-box;-webkit-tap-highlight-color:transparent;}")
+                .append("body{margin:0;min-height:100vh;padding:28px 14px 28px;font-family:-apple-system,Roboto,sans-serif;background:").append(bgCss).append(";color:").append(text).append(";text-align:center;}")
+                .append(".logo{font-size:28px;font-weight:800;letter-spacing:4.5px;background:linear-gradient(135deg,").append(accent).append(",").append(accent2).append(");-webkit-background-clip:text;-webkit-text-fill-color:transparent;margin-top:6px;}")
+                .append(".tag{font-size:11.5px;color:").append(sub).append(";margin:6px 0 22px;letter-spacing:0.35px;}")
+                .append(".glass{background:").append(glass).append(";border:1px solid ").append(border).append(";box-shadow:0 4px 18px rgba(0,0,0,0.16);}")
+                .append(".search-box{display:flex;align-items:center;border-radius:").append(Math.min(26, uiCornerDp + 6)).append("px;padding:5px 7px 5px 12px;margin:0 auto 18px;max-width:480px;}")
+                .append(".search-box input{flex:1;background:transparent;border:none;color:").append(text).append(";font-size:14.5px;outline:none;padding:8px 6px;}")
+                .append(".search-box input::placeholder{color:").append(muted).append(";}")
+                .append(".search-box button{background:").append(goBg).append(";color:").append(goFg).append(";border:none;border-radius:").append(Math.max(10, uiCornerDp)).append("px;padding:8px 18px;font-weight:700;font-size:12.5px;letter-spacing:0.4px;}")
+                .append(".stats{display:flex;justify-content:space-around;border-radius:").append(uiCornerDp + 2).append("px;padding:13px 6px;margin:0 auto 18px;max-width:480px;}")
+                .append(".stat-num{font-size:15.5px;font-weight:700;color:").append(text).append(";}")
+                .append(".stat-lbl{font-size:10px;color:").append(sub).append(";margin-top:3px;}")
+                .append(".grid{display:grid;grid-template-columns:repeat(").append(homeGridCols).append(",1fr);gap:10px;max-width:480px;margin:0 auto 20px;}")
+                .append(".tile{padding:14px 6px;border-radius:").append(uiCornerDp).append("px;text-decoration:none;color:").append(text).append(";font-size:11.5px;font-weight:500;display:flex;flex-direction:column;align-items:center;gap:8px;overflow:hidden;}")
+                .append(".tile-mono{width:22px;height:22px;border-radius:6px;background:rgba(255,255,255,0.1);color:").append(accent).append(";font-size:13px;font-weight:700;display:flex;align-items:center;justify-content:center;}")
+                .append(".quick-row{display:flex;gap:10px;max-width:480px;margin:0 auto;}")
+                .append(".qbtn{flex:1;padding:12px 10px;border-radius:").append(uiCornerDp).append("px;color:").append(text).append(";font-size:12.5px;font-weight:500;border:none;display:flex;align-items:center;justify-content:center;gap:8px;}")
+                .append("</style></head><body>");
+
+            if (homeShowHeader) {
+                html.append("<div class='logo'>").append(BrandConfig.HOME_WORDMARK).append("</div>")
+                    .append("<div class='tag'>Shield v7 &bull; <span id='nova-tag-rules'>").append(formattedRules).append("</span> Filter Rules &bull; 4x Turbo Engine</div>");
+            }
+
+            html.append("<form class='search-box glass' onsubmit=\"var q=document.getElementById('q').value.trim();if(q){window.location.href='").append(searchEngineUrl).append("'+encodeURIComponent(q);}return false;\">")
+                .append("<input id='q' type='text' placeholder='Search with ").append(searchEngineName).append(" or enter URL...'/>")
+                .append("<button type='submit'>GO</button></form>");
+
+            if (homeShowStats) {
+                html.append("<div class='stats glass' onclick='window.NovaShield.openShieldPage()'>")
+                    .append("<div><div class='stat-num' id='nova-stat-session'>").append(sessionBlockedCount).append("</div><div class='stat-lbl'>Session Blocked</div></div>")
+                    .append("<div><div class='stat-num' id='nova-stat-total'>").append(adsBlockedCount + trackersBlockedCount).append("</div><div class='stat-lbl'>Total Blocked</div></div>")
+                    .append("<div><div class='stat-num' id='nova-stat-rules'>").append(formattedRules).append("</div><div class='stat-lbl'>Active Rules</div></div>")
+                    .append("<div><div class='stat-num' id='nova-stat-ram'>").append(getRamUsageMb()).append("</div><div class='stat-lbl'>Heap Used</div></div>")
+                    .append("</div>");
+            }
+
+            if (homeShowShortcuts) {
+                html.append("<div class='grid'>")
+                    .append("<a class='tile glass' href='https://www.google.com'>").append(SVG_GOOGLE).append("Google</a>")
+                    .append("<a class='tile glass' href='https://m.youtube.com'>").append(SVG_YOUTUBE).append("YouTube</a>")
+                    .append("<a class='tile glass' href='https://open.spotify.com'>").append(SVG_SPOTIFY).append("Spotify</a>")
+                    .append("<a class='tile glass' href='https://adblock.turtlecute.org'>").append(svgShield).append("AdTest</a>")
+                    .append("<a class='tile glass' href='https://github.com/shahalamlaskarofficial'>").append(svgGithub).append("GitHub</a>")
+                    .append("<a class='tile glass' href='https://chatgpt.com'>").append(SVG_AI).append("ChatGPT</a>")
+                    .append("<a class='tile glass' href='https://www.reddit.com'>").append(SVG_REDDIT).append("Reddit</a>")
+                    .append("<a class='tile glass' href='https://fast.com'>").append(SVG_SPEED).append("Speed</a>");
+                for (String[] cs : customShortcuts) {
+                    String safeName = escapeHtml(cs[0]);
+                    String safeUrl = escapeHtml(cs[1]);
+                    String initial = safeName.substring(0, 1).toUpperCase(Locale.US);
+                    html.append("<a class='tile glass' href='").append(safeUrl).append("'><div class='tile-mono'>").append(initial).append("</div>").append(safeName).append("</a>");
+                }
+                html.append("</div>");
+            }
+
+            if (homeShowQuickTools) {
+                html.append("<div class='quick-row'>")
+                    .append("<button class='qbtn glass' onclick='window.NovaShield.openCustomizePage()'>").append(svgPalette).append("Customize Studio</button>")
+                    .append("<button class='qbtn glass' onclick='window.NovaShield.openTempMailPage()'>").append(svgMail).append("Temp Mail</button>")
+                    .append("</div>");
+            }
+            html.append("</body></html>");
+        }
 
         String builtHtml = html.toString();
-        cachedHomeHtmlKey = currentTheme + "|" + searchEngineName + "|" + (customWpB64 != null ? customWpB64.hashCode() : 0);
+        cachedHomeHtmlKey = cacheKey;
         cachedHomeHtml = builtHtml;
         webView.loadDataWithBaseURL("https://nova.browser", builtHtml, "text/html", "UTF-8", null);
         setUrlBarTextSilently("");
@@ -5017,8 +5621,9 @@ public class MainActivity extends AppCompatActivity {
             final int hideThresholdPx = dp(24);
             final int revealThresholdPx = -dp(16);
             webView.setOnScrollChangeListener((v, scrollX, scrollY, oldScrollX, oldScrollY) -> {
-                if (isOnHomePage) {
-                    if (currentBarHeightDp != 54) animateBarsToDp(54);
+                if (isOnHomePage || !isAutoHideBars) {
+                    int keepDp = isOnHomePage ? 54 : 46;
+                    if (currentBarHeightDp != keepDp) animateBarsToDp(keepDp);
                     return;
                 }
                 int dy = scrollY - oldScrollY;
@@ -5416,12 +6021,64 @@ public class MainActivity extends AppCompatActivity {
     // =========================================================================
 
     private static final String CURRENT_RELEASE_PATCH_NOTES =
-            "• Ignition Cold-Start Engine: Native Frame-1 launch architecture with off-thread hash init and lazy sleeping-tab restore.\n"
-            + "• Interactive 4-Step Onboarding: Animated Obsidian Orbital core, live Shield Mode picker, live Studio Palette preview, and legal acceptance.\n"
-            + "• Clickable Update Pill & Patch Notes: Tap any update notification to glide smoothly into full formatted release notes before installing.\n"
-            + "• Comprehensive Terms & Privacy: Clear, bullet-pointed Terms & Conditions protecting user privacy and defining third-party boundaries.\n"
-            + "• Hard 15 MB Off-Heap RAM Guard & 3.3L–5.5L Shield v7 rules running at 0.0 MB JVM heap overhead.\n"
-            + "• Clean Modular Architecture: Removed experimental theme blur FX for a razor-sharp daily-driver experience.";
+            "• Brand New Flagship App Logo: Precision brushed-titanium NOVA Prism emblem with emerald star spark.\n"
+            + "• Optional iOS Safari Start Page: Switch between NOVA Studio (default) and authentic iOS Safari homepage with Privacy Report & squircle favorites.\n"
+            + "• Deep Customization Studio: Bottom Safari Address Bar toggle, 7 custom accent swatches, Sharp/Rounded/Pill corners, 4/5-col grid, custom pinned favorites, and wallpaper dim controls.\n"
+            + "• Auto-Delete Old Update Files: Automatically cleans downloaded OTA installer APKs right after an update completes.\n"
+            + "• Onboarding Animation Fix: Fixed Step 2–4 screen flicker & blank flashes — every toggle now updates smoothly in-place with centered icon buttons.";
+
+    /** Automatically deletes leftover OTA APK installer files right after an update finishes. */
+    private void cleanupOldUpdateArtifactsAsync() {
+        if (isOtaDownloading) return;
+        try {
+            long currentBuild = getInstalledBuildNumber();
+            long lastBootedBuild = prefs.getLong("last_booted_build_number", 0L);
+            boolean justUpdated = (lastBootedBuild > 0L && currentBuild > lastBootedBuild);
+            int removedCount = 0;
+
+            // 1. Delete downloaded OTA APK(s) inside app cache/updates/
+            File updDir = new File(getCacheDir(), "updates");
+            if (updDir.exists() && updDir.isDirectory()) {
+                File[] files = updDir.listFiles();
+                if (files != null) {
+                    for (File f : files) {
+                        String n = f.getName().toLowerCase(Locale.US);
+                        if (n.endsWith(".apk") || n.endsWith(".tmp")) {
+                            if (f.delete()) removedCount++;
+                        }
+                    }
+                }
+            }
+
+            // 2. Delete any stale browser APK files sitting in staging dir
+            File stageDir = DownloadService.getStagingDir(this);
+            if (stageDir != null && stageDir.exists()) {
+                File[] sFiles = stageDir.listFiles();
+                if (sFiles != null) {
+                    for (File f : sFiles) {
+                        String n = f.getName().toLowerCase(Locale.US);
+                        if (n.startsWith("nova-browser") && (n.endsWith(".apk") || n.endsWith(".tmp"))) {
+                            if (f.delete()) removedCount++;
+                        }
+                    }
+                }
+            }
+
+            if (currentBuild > 0L && currentBuild != lastBootedBuild) {
+                prefs.edit()
+                        .putLong("last_booted_build_number", currentBuild)
+                        .remove("ota_dismissed_tag")
+                        .apply();
+            }
+
+            if (justUpdated && removedCount > 0) {
+                final int cleaned = removedCount;
+                uiHandler.postDelayed(() -> Toast.makeText(MainActivity.this,
+                        "Updated to " + getInstalledVersionDisplay() + " • Cleaned " + cleaned + " old installer file" + (cleaned > 1 ? "s" : ""),
+                        Toast.LENGTH_LONG).show(), 1400);
+            }
+        } catch (Exception ignored) {}
+    }
 
     private int[] parseVersionTriplet(String raw) {
         int[] out = new int[]{0, 0, 0};
@@ -6352,11 +7009,12 @@ public class MainActivity extends AppCompatActivity {
             activeOrbitalView = null;
         }
         if (onboardingOverlay == null || onboardingOverlay.getVisibility() != View.VISIBLE) return;
+        onboardingOverlay.animate().cancel();
         onboardingOverlay.animate()
                 .alpha(0f)
-                .scaleX(1.04f)
-                .scaleY(1.04f)
-                .setDuration(220)
+                .scaleX(1.03f)
+                .scaleY(1.03f)
+                .setDuration(190)
                 .setInterpolator(new DecelerateInterpolator(1.5f))
                 .withEndAction(() -> {
                     onboardingOverlay.setVisibility(View.GONE);
@@ -6370,12 +7028,55 @@ public class MainActivity extends AppCompatActivity {
                 .start();
     }
 
+    private LinearLayout createCenteredStepButton(String text, int iconType, boolean iconRight, boolean primary) {
+        StudioPalette pal = getPalette();
+        int topCol = primary ? pal.primaryBtnTop : pal.pillTop;
+        int botCol = primary ? pal.primaryBtnBot : pal.pillBot;
+        int textCol = primary ? pal.primaryBtnText : pal.textPrimary;
+
+        LinearLayout pill = new LinearLayout(this);
+        pill.setOrientation(LinearLayout.HORIZONTAL);
+        pill.setGravity(Gravity.CENTER);
+        pill.setBackground(makeGlassDrawable(topCol, botCol, pal.pillRim, 13, 1));
+        pill.setPadding(dp(14), 0, dp(14), 0);
+
+        ImageView iv = null;
+        if (iconType > 0) {
+            iv = new ImageView(this);
+            iv.setImageDrawable(icon(iconType, textCol, 16));
+        }
+
+        TextView tv = new TextView(this);
+        tv.setText(text);
+        tv.setTextColor(textCol);
+        tv.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        tv.setTextSize(13.2f);
+        tv.setSingleLine(true);
+
+        if (iv != null && !iconRight) {
+            LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(dp(16), dp(16));
+            ilp.setMargins(0, 0, dp(7), 0);
+            pill.addView(iv, ilp);
+            pill.addView(tv);
+        } else if (iv != null) {
+            pill.addView(tv);
+            LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(dp(16), dp(16));
+            ilp.setMargins(dp(7), 0, 0, 0);
+            pill.addView(iv, ilp);
+        } else {
+            pill.addView(tv);
+        }
+        return pill;
+    }
+
+    /** Zero-Flicker 4-Step Studio Onboarding: Every in-step tap updates IN-PLACE (no blank flashes!). */
     private void showInnovativeOnboarding() {
         if (onboardingOverlay == null) return;
         if (activeOrbitalView != null) {
             activeOrbitalView.stop();
             activeOrbitalView = null;
         }
+        onboardingOverlay.animate().cancel();
         onboardingOverlay.removeAllViews();
 
         final int[] step = {0};
@@ -6411,31 +7112,25 @@ public class MainActivity extends AppCompatActivity {
         topBarRow.addView(tvStepCounter);
         root.addView(topBarRow);
 
-        // Animated Dynamic Step Stage
+        // Dynamic Step Stage
         FrameLayout stage = new FrameLayout(this);
         root.addView(stage, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        // Bottom Navigation Strip (Back | Continue / Launch)
+        // Bottom Navigation Strip (Properly Centered Pill Buttons)
         LinearLayout footer = new LinearLayout(this);
         footer.setOrientation(LinearLayout.HORIZONTAL);
         footer.setGravity(Gravity.CENTER_VERTICAL);
         footer.setPadding(0, dp(12), 0, 0);
-
-        Button btnBackStep = createSecondaryButton("Back", IC_BACK);
-        btnBackStep.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams bkLp = new LinearLayout.LayoutParams(dp(96), dp(44));
-        bkLp.setMargins(0, 0, dp(10), 0);
-        footer.addView(btnBackStep, bkLp);
-
-        Button btnNextStep = createPrimaryButton("Begin Setup", IC_FORWARD);
-        btnNextStep.setGravity(Gravity.CENTER);
-        footer.addView(btnNextStep, new LinearLayout.LayoutParams(0, dp(44), 1f));
         root.addView(footer);
 
-        final Runnable[] renderStepRef = new Runnable[1];
-        renderStepRef[0] = () -> {
+        // Helper to render step header + footer cleanly
+        final Runnable[] rebuildFooterRef = new Runnable[1];
+        final Runnable[] goToStepRef = new Runnable[1];
+        final int[] pendingDirection = {0};
+
+        final Runnable updateChrome = () -> {
             StudioPalette pal = getPalette();
-            int accentCol = Color.parseColor(pal.accentHex);
+            int accentCol = Color.parseColor(getEffectiveAccentHex(pal));
 
             root.setBackground(new GradientDrawable(
                     GradientDrawable.Orientation.TL_BR,
@@ -6453,20 +7148,64 @@ public class MainActivity extends AppCompatActivity {
                 int col = active ? accentCol : (done ? Color.parseColor(pal.statusSuccessHex) : pal.pillRim);
                 stepDots[i].setBackground(makeGlassDrawable(col, col, Color.TRANSPARENT, 4, 0));
             }
+            if (rebuildFooterRef[0] != null) rebuildFooterRef[0].run();
+        };
+
+        final View[] nextPillHolder = new View[1];
+        rebuildFooterRef[0] = () -> {
+            footer.removeAllViews();
+
+            if (step[0] > 0) {
+                LinearLayout backPill = createCenteredStepButton("Back", IC_BACK, false, false);
+                LinearLayout.LayoutParams bkLp = new LinearLayout.LayoutParams(dp(98), dp(44));
+                bkLp.setMargins(0, 0, dp(10), 0);
+                backPill.setOnClickListener(v -> {
+                    pulseButton(v);
+                    step[0]--;
+                    pendingDirection[0] = -1;
+                    goToStepRef[0].run();
+                });
+                footer.addView(backPill, bkLp);
+            }
+
+            String nextLabel = (step[0] == 0) ? "Begin Setup"
+                    : (step[0] == 1 ? "Continue"
+                    : (step[0] == 2 ? "Almost Ready" : ("Enter " + BrandConfig.APP_NAME)));
+            int nextIcon = (step[0] == 3) ? IC_CHECK : IC_FORWARD;
+            LinearLayout nextPill = createCenteredStepButton(nextLabel, nextIcon, true, true);
+            nextPill.setAlpha((step[0] == 3 && !agreed[0]) ? 0.45f : 1f);
+            nextPill.setOnClickListener(v -> {
+                pulseButton(v);
+                if (step[0] < 3) {
+                    step[0]++;
+                    pendingDirection[0] = 1;
+                    goToStepRef[0].run();
+                } else {
+                    if (!agreed[0]) {
+                        Toast.makeText(this, "Please check the box to accept Terms & Conditions", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    prefs.edit()
+                            .putBoolean("terms_accepted_v54", true)
+                            .putBoolean("onboarding_v54_done", true)
+                            .apply();
+                    closeOnboardingOverlay();
+                }
+            });
+            nextPillHolder[0] = nextPill;
+            footer.addView(nextPill, new LinearLayout.LayoutParams(0, dp(44), 1f));
+        };
+
+        goToStepRef[0] = () -> {
+            StudioPalette pal = getPalette();
+            int accentCol = Color.parseColor(getEffectiveAccentHex(pal));
 
             if (activeOrbitalView != null) {
                 activeOrbitalView.stop();
                 activeOrbitalView = null;
             }
 
-            btnBackStep.setVisibility(step[0] > 0 ? View.VISIBLE : View.GONE);
-            btnBackStep.setTextColor(pal.textPrimary);
-            btnBackStep.setBackground(makeGlassDrawable(pal.pillTop, pal.pillBot, pal.pillRim, 13, 1));
-            btnBackStep.setCompoundDrawablesWithIntrinsicBounds(icon(IC_BACK, pal.textPrimary, 16), null, null, null);
-
-            btnNextStep.setTextColor(pal.primaryBtnText);
-            btnNextStep.setBackground(makeGlassDrawable(pal.primaryBtnTop, pal.primaryBtnBot, pal.pillRim, 13, 1));
-            btnNextStep.setAlpha(1f);
+            updateChrome.run();
 
             ScrollView sc = new ScrollView(this);
             sc.setVerticalScrollBarEnabled(false);
@@ -6476,7 +7215,7 @@ public class MainActivity extends AppCompatActivity {
             sc.addView(page);
 
             if (step[0] == 0) {
-                // STEP 1: IGNITION WELCOME + ANIMATED ORBITAL LOGO
+                // STEP 1: WELCOME + ANIMATED ORBITAL CORE
                 page.setGravity(Gravity.CENTER);
 
                 NovaOrbitalLogoView orb = new NovaOrbitalLogoView(this, accentCol, pal.cardTop, pal.textPrimary);
@@ -6517,7 +7256,6 @@ public class MainActivity extends AppCompatActivity {
                 tvTag.setPadding(dp(10), 0, dp(10), dp(22));
                 page.addView(tvTag);
 
-                // 3 Spec Highlights Row
                 LinearLayout specs = new LinearLayout(this);
                 specs.setOrientation(LinearLayout.HORIZONTAL);
                 specs.addView(makeMiniStatCard("<15 MB", "Hard RAM Cap", pal.textPrimary),
@@ -6528,11 +7266,8 @@ public class MainActivity extends AppCompatActivity {
                         new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
                 page.addView(specs, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-                btnNextStep.setText("Begin Setup");
-                btnNextStep.setCompoundDrawablesWithIntrinsicBounds(null, null, icon(IC_FORWARD, pal.primaryBtnText, 16), null);
-
             } else if (step[0] == 1) {
-                // STEP 2: INTERACTIVE SHIELD PROTECTION MODE PICKER
+                // STEP 2: IN-PLACE SHIELD MODE PICKER (ZERO FLICKER!)
                 page.setGravity(Gravity.CENTER_VERTICAL);
 
                 TextView tvH = new TextView(this);
@@ -6556,24 +7291,32 @@ public class MainActivity extends AppCompatActivity {
                     {"Extreme", "Maximum lockdown with Anti-Fingerprinting, WebRTC leak block & crypto-miner protection."}
                 };
                 int[] mVals = {SHIELD_MODE_STANDARD, SHIELD_MODE_STRICT, SHIELD_MODE_EXTREME};
+                final LinearLayout[] modeCards = new LinearLayout[3];
+                final ImageView[] modeIcons = new ImageView[3];
+
+                Runnable syncModeCardsInPlace = () -> {
+                    StudioPalette p = getPalette();
+                    int green = Color.parseColor(p.statusSuccessHex);
+                    for (int k = 0; k < 3; k++) {
+                        boolean sel = (shieldMode == mVals[k]);
+                        modeCards[k].setBackground(makeGlassDrawable(
+                                p.cardTop, p.cardBot, sel ? green : p.cardRim, 16, sel ? 2 : 1));
+                        modeIcons[k].setImageDrawable(icon(sel ? IC_CHECK : IC_SHIELD, sel ? green : p.textMuted, 18));
+                    }
+                };
 
                 for (int i = 0; i < 3; i++) {
                     final int mv = mVals[i];
-                    boolean sel = (shieldMode == mv);
                     LinearLayout card = createGlassCard();
-                    card.setBackground(makeGlassDrawable(
-                            pal.cardTop, pal.cardBot,
-                            sel ? Color.parseColor(pal.statusSuccessHex) : pal.cardRim,
-                            16, sel ? 2 : 1));
                     card.setPadding(dp(14), dp(13), dp(14), dp(13));
+                    modeCards[i] = card;
 
                     LinearLayout row = new LinearLayout(this);
                     row.setOrientation(LinearLayout.HORIZONTAL);
                     row.setGravity(Gravity.CENTER_VERTICAL);
 
                     ImageView iv = new ImageView(this);
-                    iv.setImageDrawable(icon(sel ? IC_CHECK : IC_SHIELD,
-                            sel ? Color.parseColor(pal.statusSuccessHex) : pal.textMuted, 18));
+                    modeIcons[i] = iv;
                     LinearLayout.LayoutParams ivLp = new LinearLayout.LayoutParams(dp(20), dp(20));
                     ivLp.setMargins(0, 0, dp(10), 0);
                     row.addView(iv, ivLp);
@@ -6596,16 +7339,14 @@ public class MainActivity extends AppCompatActivity {
 
                     card.setOnClickListener(v -> {
                         applyShieldModePreset(mv);
-                        renderStepRef[0].run();
+                        syncModeCardsInPlace.run();
                     });
                     page.addView(card);
                 }
-
-                btnNextStep.setText("Continue");
-                btnNextStep.setCompoundDrawablesWithIntrinsicBounds(null, null, icon(IC_FORWARD, pal.primaryBtnText, 16), null);
+                syncModeCardsInPlace.run();
 
             } else if (step[0] == 2) {
-                // STEP 3: LIVE INTERACTIVE THEME & SEARCH ENGINE PICKER
+                // STEP 3: IN-PLACE LIVE THEME, START PAGE STYLE & SEARCH ENGINE PICKER (ZERO FLICKER!)
                 page.setGravity(Gravity.CENTER_VERTICAL);
 
                 TextView tvH = new TextView(this);
@@ -6616,14 +7357,29 @@ public class MainActivity extends AppCompatActivity {
                 page.addView(tvH);
 
                 TextView tvSub = new TextView(this);
-                tvSub.setText("Tap a palette to preview it live, and choose your preferred default search engine.");
+                tvSub.setText("Choose your palette, start page theme, and default search engine.");
                 tvSub.setTextColor(pal.textSecondary);
                 tvSub.setTextSize(13f);
-                tvSub.setPadding(0, dp(6), 0, dp(14));
+                tvSub.setPadding(0, dp(6), 0, dp(12));
                 page.addView(tvSub);
 
+                // Homepage Layout Row (NOVA Studio default | iOS Safari optional)
+                LinearLayout layCard = createGlassCard();
+                layCard.addView(makeSectionLabel("HOMEPAGE STYLE"));
+                LinearLayout layRow = new LinearLayout(this);
+                layRow.setOrientation(LinearLayout.HORIZONTAL);
+                Button bNova = createSecondaryButton("NOVA Studio", 0);
+                Button bSaf = createSecondaryButton("iOS Safari", 0);
+                LinearLayout.LayoutParams lr1 = new LinearLayout.LayoutParams(0, dp(38), 1f);
+                lr1.setMargins(0, 0, dp(7), 0);
+                layRow.addView(bNova, lr1);
+                layRow.addView(bSaf, new LinearLayout.LayoutParams(0, dp(38), 1f));
+                layCard.addView(layRow);
+                page.addView(layCard);
+
+                // Studio Palettes Card
                 LinearLayout thCard = createGlassCard();
-                thCard.addView(makeSectionLabel("STUDIO PALETTE (LIVE PREVIEW)"));
+                thCard.addView(makeSectionLabel("STUDIO PALETTE"));
                 String[][] themes = {
                     {"Obsidian Matte", THEME_OBSIDIAN, "#1A1D24", "#111317", "#F4F4F5"},
                     {"AMOLED Carbon", THEME_CARBON, "#0E0F12", "#000000", "#E4E4E7"},
@@ -6632,6 +7388,7 @@ public class MainActivity extends AppCompatActivity {
                     {"Forest Matte", THEME_SAGE, "#162621", "#0D1714", "#D1FAE5"},
                     {"Minimal Paper", THEME_PAPER, "#FFFFFF", "#EAECEF", "#18181B"}
                 };
+                final Button[] themeBtns = new Button[themes.length];
                 for (int i = 0; i < themes.length; i += 2) {
                     LinearLayout r = new LinearLayout(this);
                     r.setOrientation(LinearLayout.HORIZONTAL);
@@ -6639,31 +7396,20 @@ public class MainActivity extends AppCompatActivity {
                             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
                     rLp.setMargins(0, 0, 0, dp(7));
                     for (int j = 0; j < 2 && (i + j) < themes.length; j++) {
-                        final String label = themes[i + j][0];
-                        final String key = themes[i + j][1];
-                        boolean isSel = currentTheme.equals(key);
-                        Button b = createStyledButton(label, isSel ? IC_CHECK : 0,
-                                Color.parseColor(themes[i + j][2]), Color.parseColor(themes[i + j][3]),
-                                isSel ? Color.parseColor(pal.statusSuccessHex) : pal.cardRim,
-                                Color.parseColor(themes[i + j][4]));
-                        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(0, dp(40), 1f);
+                        int idx = i + j;
+                        Button b = createStyledButton(themes[idx][0], 0,
+                                Color.parseColor(themes[idx][2]), Color.parseColor(themes[idx][3]),
+                                pal.cardRim, Color.parseColor(themes[idx][4]));
+                        themeBtns[idx] = b;
+                        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(0, dp(38), 1f);
                         if (j == 0) blp.setMargins(0, 0, dp(7), 0);
-                        b.setOnClickListener(v -> {
-                            currentTheme = key;
-                            prefs.edit().putString("nova_theme_v48", key).apply();
-                            iconCache.clear();
-                            cachedHomeHtml = null;
-                            applyLiquidGlassTheme();
-                            WebView cur = getCurrentWebView();
-                            if (cur != null && isOnHomePage) loadNovaHome(cur);
-                            renderStepRef[0].run();
-                        });
                         r.addView(b, blp);
                     }
                     thCard.addView(r, rLp);
                 }
                 page.addView(thCard);
 
+                // Search Engine Card
                 LinearLayout seCard = createGlassCard();
                 seCard.addView(makeSectionLabel("SEARCH ENGINE"));
                 String[] eNames = {"Google", "Brave", "DuckDuckGo", "Startpage"};
@@ -6671,6 +7417,7 @@ public class MainActivity extends AppCompatActivity {
                     "https://www.google.com/search?q=", "https://search.brave.com/search?q=",
                     "https://duckduckgo.com/?q=", "https://www.startpage.com/do/dsearch?query="
                 };
+                final Button[] seBtns = new Button[eNames.length];
                 for (int i = 0; i < eNames.length; i += 2) {
                     LinearLayout r = new LinearLayout(this);
                     r.setOrientation(LinearLayout.HORIZONTAL);
@@ -6678,35 +7425,90 @@ public class MainActivity extends AppCompatActivity {
                             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
                     if (i == 0) rLp.setMargins(0, 0, 0, dp(7));
                     for (int j = 0; j < 2; j++) {
-                        final int idx = i + j;
-                        boolean sel = searchEngineName.equals(eNames[idx]);
-                        Button b = sel ? createPrimaryButton(eNames[idx], IC_CHECK) : createSecondaryButton(eNames[idx], IC_SEARCH);
-                        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(0, dp(39), 1f);
+                        int idx = i + j;
+                        Button b = createSecondaryButton(eNames[idx], 0);
+                        seBtns[idx] = b;
+                        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(0, dp(37), 1f);
                         if (j == 0) blp.setMargins(0, 0, dp(7), 0);
-                        b.setOnClickListener(v -> {
-                            searchEngineName = eNames[idx];
-                            searchEngineUrl = eUrls[idx];
-                            prefs.edit().putString("search_name", searchEngineName).putString("search_url", searchEngineUrl).apply();
-                            cachedHomeHtml = null;
-                            WebView cur = getCurrentWebView();
-                            if (cur != null && isOnHomePage) loadNovaHome(cur);
-                            renderStepRef[0].run();
-                        });
                         r.addView(b, blp);
                     }
                     seCard.addView(r, rLp);
                 }
                 page.addView(seCard);
 
-                btnNextStep.setText("Almost Ready");
-                btnNextStep.setCompoundDrawablesWithIntrinsicBounds(null, null, icon(IC_FORWARD, pal.primaryBtnText, 16), null);
+                Runnable syncStep3InPlace = () -> {
+                    StudioPalette p = getPalette();
+                    int green = Color.parseColor(p.statusSuccessHex);
+                    tvH.setTextColor(p.textPrimary);
+                    tvSub.setTextColor(p.textSecondary);
+                    layCard.setBackground(makeGlassDrawable(p.cardTop, p.cardBot, p.cardRim, uiCornerDp, 1));
+                    thCard.setBackground(makeGlassDrawable(p.cardTop, p.cardBot, p.cardRim, uiCornerDp, 1));
+                    seCard.setBackground(makeGlassDrawable(p.cardTop, p.cardBot, p.cardRim, uiCornerDp, 1));
+
+                    boolean saf = HOME_LAYOUT_SAFARI.equals(homeLayout);
+                    bNova.setBackground(makeGlassDrawable(saf ? p.pillTop : p.primaryBtnTop, saf ? p.pillBot : p.primaryBtnBot, p.pillRim, 12, 1));
+                    bNova.setTextColor(saf ? p.textPrimary : p.primaryBtnText);
+                    bSaf.setBackground(makeGlassDrawable(saf ? p.primaryBtnTop : p.pillTop, saf ? p.primaryBtnBot : p.pillBot, p.pillRim, 12, 1));
+                    bSaf.setTextColor(saf ? p.primaryBtnText : p.textPrimary);
+
+                    for (int k = 0; k < themes.length; k++) {
+                        boolean sel = currentTheme.equals(themes[k][1]);
+                        int txtC = Color.parseColor(themes[k][4]);
+                        themeBtns[k].setBackground(makeGlassDrawable(
+                                Color.parseColor(themes[k][2]), Color.parseColor(themes[k][3]),
+                                sel ? green : p.cardRim, 12, sel ? 2 : 1));
+                        themeBtns[k].setCompoundDrawablesWithIntrinsicBounds(sel ? icon(IC_CHECK, txtC, 15) : null, null, null, null);
+                    }
+                    for (int k = 0; k < eNames.length; k++) {
+                        boolean sel = searchEngineName.equals(eNames[k]);
+                        seBtns[k].setBackground(makeGlassDrawable(
+                                sel ? p.primaryBtnTop : p.pillTop,
+                                sel ? p.primaryBtnBot : p.pillBot,
+                                p.pillRim, 12, 1));
+                        seBtns[k].setTextColor(sel ? p.primaryBtnText : p.textPrimary);
+                    }
+                    updateChrome.run();
+                };
+
+                bNova.setOnClickListener(v -> {
+                    homeLayout = HOME_LAYOUT_NOVA;
+                    prefs.edit().putString("home_layout_v55", homeLayout).apply();
+                    refreshHomeAndThemeLive();
+                    syncStep3InPlace.run();
+                });
+                bSaf.setOnClickListener(v -> {
+                    homeLayout = HOME_LAYOUT_SAFARI;
+                    prefs.edit().putString("home_layout_v55", homeLayout).apply();
+                    refreshHomeAndThemeLive();
+                    syncStep3InPlace.run();
+                });
+                for (int i = 0; i < themes.length; i++) {
+                    final String key = themes[i][1];
+                    themeBtns[i].setOnClickListener(v -> {
+                        currentTheme = key;
+                        prefs.edit().putString("nova_theme_v48", key).apply();
+                        refreshHomeAndThemeLive();
+                        syncStep3InPlace.run();
+                    });
+                }
+                for (int i = 0; i < eNames.length; i++) {
+                    final int idx = i;
+                    seBtns[i].setOnClickListener(v -> {
+                        searchEngineName = eNames[idx];
+                        searchEngineUrl = eUrls[idx];
+                        prefs.edit().putString("search_name", searchEngineName).putString("search_url", searchEngineUrl).apply();
+                        refreshHomeAndThemeLive();
+                        syncStep3InPlace.run();
+                    });
+                }
+                syncStep3InPlace.run();
 
             } else {
-                // STEP 4: LEGAL TERMS ACCEPTANCE + IGNITION LAUNCH
+                // STEP 4: IN-PLACE CHECKBOX + CENTERED BUTTONS (ZERO BLANK FLASH!)
                 page.setGravity(Gravity.CENTER_VERTICAL);
 
                 TextView tvH = new TextView(this);
-                tvH.setText("Ready for Ignition");
+                tvH.setText("Ready for Horizon");
                 tvH.setTextColor(pal.textPrimary);
                 tvH.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
                 tvH.setTextSize(22f);
@@ -6726,38 +7528,27 @@ public class MainActivity extends AppCompatActivity {
                         "• Local-Only Privacy: Zero developer tracking, telemetry, or data collection.\n"
                         + "• Neutral Browser Client: You are solely responsible for third-party websites, downloads, and copyright compliance.\n"
                         + "• 'AS IS' Utility: Filtering, Reader View, and Temp Mail use public third-party sources without warranty.\n"
-                        + "• Direct Signed Updates: Optional OTA updates download cleanly from official GitHub Releases.";
+                        + "• Direct Signed Updates: Optional OTA updates download cleanly from official GitHub Releases and auto-clean old installer files.";
                 populatePatchNotesList(sumCard, quickPoints, pal);
 
-                Button btnReadFull = createSecondaryButton("Read Full Terms & Conditions  ›", IC_BOOK);
-                btnReadFull.setGravity(Gravity.CENTER);
-                LinearLayout.LayoutParams rfLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(38));
+                // Clean Centered Pill (book icon paired directly next to text!)
+                LinearLayout btnReadFull = createCenteredActionPill("Read Full Terms & Conditions  ›", IC_BOOK, false);
+                LinearLayout.LayoutParams rfLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(40));
                 rfLp.setMargins(0, dp(10), 0, 0);
                 btnReadFull.setOnClickListener(v -> showTermsAndConditionsDialog(false, null));
                 sumCard.addView(btnReadFull, rfLp);
                 page.addView(sumCard);
 
-                // Interactive Checkbox Card
+                // Interactive Checkbox Card — updates 100% IN-PLACE with zero page reload!
                 LinearLayout chkCard = createGlassCard();
-                chkCard.setBackground(makeGlassDrawable(
-                        pal.cardTop, pal.cardBot,
-                        agreed[0] ? Color.parseColor(pal.statusSuccessHex) : pal.modalRim,
-                        14, agreed[0] ? 2 : 1));
                 LinearLayout chkRow = new LinearLayout(this);
                 chkRow.setOrientation(LinearLayout.HORIZONTAL);
                 chkRow.setGravity(Gravity.CENTER_VERTICAL);
 
                 FrameLayout chkBox = new FrameLayout(this);
-                chkBox.setBackground(makeGlassDrawable(
-                        agreed[0] ? Color.parseColor(pal.statusSuccessHex) : pal.inputTop,
-                        agreed[0] ? Color.parseColor(pal.statusSuccessHex) : pal.inputBot,
-                        agreed[0] ? Color.parseColor(pal.statusSuccessHex) : pal.modalRim,
-                        7, 1));
-                if (agreed[0]) {
-                    ImageView ivChk = new ImageView(this);
-                    ivChk.setImageDrawable(icon(IC_CHECK, Color.parseColor("#041E12"), 15));
-                    chkBox.addView(ivChk, new FrameLayout.LayoutParams(dp(16), dp(16), Gravity.CENTER));
-                }
+                ImageView ivChk = new ImageView(this);
+                ivChk.setImageDrawable(icon(IC_CHECK, Color.parseColor("#041E12"), 15));
+                chkBox.addView(ivChk, new FrameLayout.LayoutParams(dp(16), dp(16), Gravity.CENTER));
                 LinearLayout.LayoutParams cbLp = new LinearLayout.LayoutParams(dp(24), dp(24));
                 cbLp.setMargins(0, 0, dp(12), 0);
                 chkRow.addView(chkBox, cbLp);
@@ -6770,56 +7561,50 @@ public class MainActivity extends AppCompatActivity {
                 chkRow.addView(tvAgree, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
                 chkCard.addView(chkRow);
 
+                Runnable syncCheckboxInPlace = () -> {
+                    StudioPalette p = getPalette();
+                    int green = Color.parseColor(p.statusSuccessHex);
+                    chkCard.setBackground(makeGlassDrawable(
+                            p.cardTop, p.cardBot,
+                            agreed[0] ? green : p.modalRim,
+                            14, agreed[0] ? 2 : 1));
+                    chkBox.setBackground(makeGlassDrawable(
+                            agreed[0] ? green : p.inputTop,
+                            agreed[0] ? green : p.inputBot,
+                            agreed[0] ? green : p.modalRim,
+                            7, 1));
+                    ivChk.setVisibility(agreed[0] ? View.VISIBLE : View.INVISIBLE);
+                    if (nextPillHolder[0] != null) {
+                        nextPillHolder[0].animate().alpha(agreed[0] ? 1f : 0.45f).setDuration(120).start();
+                    }
+                };
+
                 chkCard.setOnClickListener(v -> {
                     agreed[0] = !agreed[0];
-                    renderStepRef[0].run();
+                    syncCheckboxInPlace.run();
                 });
+                syncCheckboxInPlace.run();
                 page.addView(chkCard);
-
-                btnNextStep.setText("Enter " + BrandConfig.APP_NAME);
-                btnNextStep.setCompoundDrawablesWithIntrinsicBounds(null, null, icon(IC_CHECK, pal.primaryBtnText, 16), null);
-                btnNextStep.setAlpha(agreed[0] ? 1f : 0.45f);
             }
 
             stage.removeAllViews();
             stage.addView(sc, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-            sc.setAlpha(0f);
-            sc.setTranslationX(dp(18));
-            sc.animate()
-                    .alpha(1f)
-                    .translationX(0f)
-                    .setDuration(190)
-                    .setInterpolator(new DecelerateInterpolator(1.6f))
-                    .start();
+
+            if (pendingDirection[0] != 0) {
+                sc.setAlpha(0f);
+                sc.setTranslationX(dp(pendingDirection[0] * 20));
+                sc.animate()
+                        .alpha(1f)
+                        .translationX(0f)
+                        .setDuration(175)
+                        .setInterpolator(new DecelerateInterpolator(1.6f))
+                        .start();
+                pendingDirection[0] = 0;
+            }
         };
 
-        btnBackStep.setOnClickListener(v -> {
-            if (step[0] > 0) {
-                step[0]--;
-                renderStepRef[0].run();
-            }
-        });
-
-        btnNextStep.setOnClickListener(v -> {
-            pulseButton(v);
-            if (step[0] < 3) {
-                step[0]++;
-                renderStepRef[0].run();
-            } else {
-                if (!agreed[0]) {
-                    Toast.makeText(this, "Please check the box to accept Terms & Conditions", Toast.LENGTH_SHORT).show();
-                    return;
-                }
-                prefs.edit()
-                        .putBoolean("terms_accepted_v54", true)
-                        .putBoolean("onboarding_v54_done", true)
-                        .apply();
-                closeOnboardingOverlay();
-            }
-        });
-
-        renderStepRef[0].run();
+        goToStepRef[0].run();
 
         onboardingOverlay.addView(root, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -6831,7 +7616,7 @@ public class MainActivity extends AppCompatActivity {
                 .alpha(1f)
                 .scaleX(1f)
                 .scaleY(1f)
-                .setDuration(180)
+                .setDuration(175)
                 .setInterpolator(new DecelerateInterpolator())
                 .start();
     }
@@ -7109,7 +7894,7 @@ public class MainActivity extends AppCompatActivity {
         card.setPadding(dp(8), dp(8), dp(8), dp(8));
         card.setBackground(makeGlassDrawable(
                 pal.cardTop, pal.cardBot,
-                isActive ? Color.parseColor(pal.accentHex) : pal.cardRim,
+                isActive ? Color.parseColor(getEffectiveAccentHex(pal)) : pal.cardRim,
                 16, isActive ? 2 : 1));
 
         LinearLayout hdr = new LinearLayout(this);
