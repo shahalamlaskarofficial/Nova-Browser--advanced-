@@ -13,7 +13,7 @@ public final class BrandConfig {
 
     public static final String APP_NAME = "NOVA Browser";
     public static final String SHORT_NAME = "NOVA";
-    public static final String EDITION_NAME = "Fortress Edition";
+    public static final String EDITION_NAME = "Sovereign Edition";
     public static final String HOME_WORDMARK = "NOVA BROWSER";
     public static final String SHIELD_NAME = "NOVA Shield";
     public static final String MAIL_NAME = "NOVA Temp Mail";

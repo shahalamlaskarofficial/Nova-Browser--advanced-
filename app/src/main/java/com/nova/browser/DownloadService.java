@@ -444,52 +444,86 @@ public class DownloadService extends Service {
         }
     }
 
+    public static File getLegacyScopedDownloadsDir(Context appCtx) {
+        File ext = appCtx.getExternalFilesDir("Downloads");
+        if (ext == null) ext = new File(appCtx.getFilesDir(), "Downloads");
+        if (!ext.exists()) ext.mkdirs();
+        return ext;
+    }
+
     private static void exportStagingFileToMediaStore(Context appCtx, TurboDownloadTask task, String mimeType) throws IOException {
-        ContentResolver cr = appCtx.getContentResolver();
-        ContentValues cv = new ContentValues();
-        cv.put(MediaStore.Downloads.DISPLAY_NAME, task.fileName);
-        cv.put(MediaStore.Downloads.MIME_TYPE, mimeType);
-        cv.put(MediaStore.Downloads.RELATIVE_PATH, PUBLIC_REL_DIR);
-        cv.put(MediaStore.Downloads.IS_PENDING, 1);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ContentResolver cr = appCtx.getContentResolver();
+            ContentValues cv = new ContentValues();
+            cv.put(MediaStore.Downloads.DISPLAY_NAME, task.fileName);
+            cv.put(MediaStore.Downloads.MIME_TYPE, mimeType);
+            cv.put(MediaStore.Downloads.RELATIVE_PATH, PUBLIC_REL_DIR);
+            cv.put(MediaStore.Downloads.IS_PENDING, 1);
 
-        Uri uri = cr.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
-        if (uri == null) throw new IOException("MediaStore insert failed");
+            Uri uri = cr.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
+            if (uri == null) throw new IOException("MediaStore insert failed");
 
-        try (InputStream in = new FileInputStream(task.stagingFile);
-             OutputStream out = cr.openOutputStream(uri)) {
-            if (out == null) throw new IOException("Could not open MediaStore stream");
-            byte[] buf = new byte[IO_BUFFER_SIZE];
-            int n;
-            while ((n = in.read(buf)) != -1) {
-                out.write(buf, 0, n);
+            try (InputStream in = new FileInputStream(task.stagingFile);
+                 OutputStream out = cr.openOutputStream(uri)) {
+                if (out == null) throw new IOException("Could not open MediaStore stream");
+                byte[] buf = new byte[IO_BUFFER_SIZE];
+                int n;
+                while ((n = in.read(buf)) != -1) {
+                    out.write(buf, 0, n);
+                }
             }
-        }
 
-        cv.clear();
-        cv.put(MediaStore.Downloads.IS_PENDING, 0);
-        cr.update(uri, cv, null, null);
-        task.savedDisplayPath = "Downloads/NOVA Browser";
+            cv.clear();
+            cv.put(MediaStore.Downloads.IS_PENDING, 0);
+            cr.update(uri, cv, null, null);
+            task.savedDisplayPath = "Downloads/NOVA Browser";
+        } else {
+            File outFile = new File(getLegacyScopedDownloadsDir(appCtx), task.fileName);
+            try (InputStream in = new FileInputStream(task.stagingFile);
+                 FileOutputStream out = new FileOutputStream(outFile)) {
+                byte[] buf = new byte[IO_BUFFER_SIZE];
+                int n;
+                while ((n = in.read(buf)) != -1) {
+                    out.write(buf, 0, n);
+                }
+            }
+            task.savedDisplayPath = "NOVA Downloads";
+        }
+    }
+
+    public static Uri writeBytesToPublicDownloadsSync(Context appCtx, byte[] data, String fileName, String mimeType) throws IOException {
+        String safe = sanitizeFileName(fileName);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ContentResolver cr = appCtx.getContentResolver();
+            ContentValues cv = new ContentValues();
+            cv.put(MediaStore.Downloads.DISPLAY_NAME, safe);
+            cv.put(MediaStore.Downloads.MIME_TYPE, mimeType);
+            cv.put(MediaStore.Downloads.RELATIVE_PATH, PUBLIC_REL_DIR);
+            cv.put(MediaStore.Downloads.IS_PENDING, 1);
+
+            Uri uri = cr.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
+            if (uri == null) throw new IOException("MediaStore insert failed");
+
+            try (OutputStream out = cr.openOutputStream(uri)) {
+                if (out == null) throw new IOException("Could not open MediaStore stream");
+                out.write(data);
+            }
+
+            cv.clear();
+            cv.put(MediaStore.Downloads.IS_PENDING, 0);
+            cr.update(uri, cv, null, null);
+            return uri;
+        } else {
+            File outFile = new File(getLegacyScopedDownloadsDir(appCtx), safe);
+            try (FileOutputStream out = new FileOutputStream(outFile)) {
+                out.write(data);
+            }
+            return Uri.fromFile(outFile);
+        }
     }
 
     private static void writeBytesToMediaStore(Context appCtx, byte[] data, String fileName, String mimeType) throws IOException {
-        ContentResolver cr = appCtx.getContentResolver();
-        ContentValues cv = new ContentValues();
-        cv.put(MediaStore.Downloads.DISPLAY_NAME, fileName);
-        cv.put(MediaStore.Downloads.MIME_TYPE, mimeType);
-        cv.put(MediaStore.Downloads.RELATIVE_PATH, PUBLIC_REL_DIR);
-        cv.put(MediaStore.Downloads.IS_PENDING, 1);
-
-        Uri uri = cr.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
-        if (uri == null) throw new IOException("MediaStore insert failed");
-
-        try (OutputStream out = cr.openOutputStream(uri)) {
-            if (out == null) throw new IOException("Could not open MediaStore stream");
-            out.write(data);
-        }
-
-        cv.clear();
-        cv.put(MediaStore.Downloads.IS_PENDING, 0);
-        cr.update(uri, cv, null, null);
+        writeBytesToPublicDownloadsSync(appCtx, data, fileName, mimeType);
     }
 
     @Override

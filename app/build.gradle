@@ -4,7 +4,7 @@ plugins {
 
 def novaBuildNumber = (project.findProperty("NOVA_BUILD_NUMBER")
         ?: System.getenv("GITHUB_RUN_NUMBER")
-        ?: "57").toString().trim().toInteger()
+        ?: "58").toString().trim().toInteger()
 
 android {
     namespace 'com.nova.browser'
@@ -12,11 +12,11 @@ android {
 
     defaultConfig {
         applicationId "com.nova.browser"
-        minSdk 29
+        minSdk 24
         targetSdk 34
         versionCode novaBuildNumber
-        versionName "5.7"
-        resValue "string", "nova_build_tag", "v5.7.${novaBuildNumber}"
+        versionName "5.8"
+        resValue "string", "nova_build_tag", "v5.8.${novaBuildNumber}"
         resValue "integer", "nova_build_number", "${novaBuildNumber}"
     }
 

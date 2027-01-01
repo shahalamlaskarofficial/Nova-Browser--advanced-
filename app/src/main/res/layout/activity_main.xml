@@ -5,165 +5,20 @@
     android:layout_height="match_parent"
     android:background="#0B0C0E">
 
-    <LinearLayout
+    <!-- Zero-Reflow GPU Shell: WebView NEVER resizes during scroll animations! -->
+    <FrameLayout
         android:id="@+id/rootLayout"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:orientation="vertical"
         android:focusable="true"
         android:focusableInTouchMode="true"
         android:background="#0B0C0E">
 
-        <!-- Floating Minimal Liquid Glass Top Bar (54dp on Home -> 46dp on Websites) -->
-        <LinearLayout
-            android:id="@+id/topBar"
-            android:layout_width="match_parent"
-            android:layout_height="54dp"
-            android:layout_marginStart="6dp"
-            android:layout_marginEnd="6dp"
-            android:layout_marginTop="5dp"
-            android:layout_marginBottom="4dp"
-            android:orientation="horizontal"
-            android:gravity="center_vertical"
-            android:paddingStart="6dp"
-            android:paddingEnd="6dp">
-
-            <ImageButton
-                android:id="@+id/btnShield"
-                android:layout_width="38dp"
-                android:layout_height="38dp"
-                android:scaleType="centerInside"
-                android:padding="9dp"
-                android:contentDescription="Shield" />
-
-            <!-- URL Input Pill + 1-Tap Quick-Clear Button -->
-            <FrameLayout
-                android:id="@+id/urlBarWrap"
-                android:layout_width="0dp"
-                android:layout_height="38dp"
-                android:layout_weight="1"
-                android:layout_marginStart="6dp"
-                android:layout_marginEnd="6dp">
-
-                <EditText
-                    android:id="@+id/etUrl"
-                    android:layout_width="match_parent"
-                    android:layout_height="match_parent"
-                    android:hint="Search or enter URL..."
-                    android:textColor="#F4F4F5"
-                    android:textColorHint="#71717A"
-                    android:fontFamily="sans-serif"
-                    android:paddingStart="13dp"
-                    android:paddingEnd="34dp"
-                    android:singleLine="true"
-                    android:selectAllOnFocus="true"
-                    android:imeOptions="actionGo"
-                    android:inputType="textUri"
-                    android:textSize="13.5sp" />
-
-                <ImageButton
-                    android:id="@+id/btnUrlClear"
-                    android:layout_width="30dp"
-                    android:layout_height="30dp"
-                    android:layout_gravity="end|center_vertical"
-                    android:layout_marginEnd="4dp"
-                    android:background="@android:color/transparent"
-                    android:scaleType="centerInside"
-                    android:padding="7dp"
-                    android:visibility="gone"
-                    android:contentDescription="Clear URL" />
-            </FrameLayout>
-
-            <Button
-                android:id="@+id/btnTabs"
-                style="?android:attr/borderlessButtonStyle"
-                android:layout_width="38dp"
-                android:layout_height="38dp"
-                android:minWidth="0dp"
-                android:minHeight="0dp"
-                android:layout_marginEnd="5dp"
-                android:text="1"
-                android:fontFamily="sans-serif-medium"
-                android:textColor="#F4F4F5"
-                android:textStyle="bold"
-                android:textSize="13sp"
-                android:padding="0dp" />
-
-            <ImageButton
-                android:id="@+id/btnMenu"
-                android:layout_width="38dp"
-                android:layout_height="38dp"
-                android:scaleType="centerInside"
-                android:padding="9dp"
-                android:contentDescription="Menu" />
-        </LinearLayout>
-
-        <!-- Minimal Liquid Glass Find-in-Page Bar -->
-        <LinearLayout
-            android:id="@+id/layoutFind"
-            android:layout_width="match_parent"
-            android:layout_height="44dp"
-            android:layout_marginStart="6dp"
-            android:layout_marginEnd="6dp"
-            android:layout_marginBottom="4dp"
-            android:orientation="horizontal"
-            android:gravity="center_vertical"
-            android:paddingStart="8dp"
-            android:paddingEnd="6dp"
-            android:visibility="gone">
-
-            <EditText
-                android:id="@+id/etFind"
-                android:layout_width="0dp"
-                android:layout_height="34dp"
-                android:layout_weight="1"
-                android:hint="Find in page..."
-                android:textColor="#F4F4F5"
-                android:textColorHint="#71717A"
-                android:paddingStart="12dp"
-                android:paddingEnd="12dp"
-                android:singleLine="true"
-                android:textSize="13sp" />
-
-            <Button
-                android:id="@+id/btnFindNext"
-                style="?android:attr/borderlessButtonStyle"
-                android:layout_width="56dp"
-                android:layout_height="34dp"
-                android:layout_marginStart="4dp"
-                android:text="Next"
-                android:textAllCaps="false"
-                android:textColor="#F4F4F5"
-                android:textStyle="bold"
-                android:textSize="12.5sp" />
-
-            <ImageButton
-                android:id="@+id/btnFindClose"
-                android:layout_width="34dp"
-                android:layout_height="34dp"
-                android:background="@android:color/transparent"
-                android:scaleType="centerInside"
-                android:padding="8dp"
-                android:contentDescription="Close Find" />
-        </LinearLayout>
-
-        <!-- Slim Hairline Progress Bar -->
-        <ProgressBar
-            android:id="@+id/progressBar"
-            style="?android:attr/progressBarStyleHorizontal"
-            android:layout_width="match_parent"
-            android:layout_height="2dp"
-            android:max="100"
-            android:progressTint="#E4E4E7"
-            android:progressBackgroundTint="#1F2229"
-            android:visibility="gone" />
-
-        <!-- Main Webpage Container + Pull-to-Refresh Pill + Floating Autocomplete Overlay -->
+        <!-- Full-Height Webpage Viewport + Pull-to-Refresh + Autocomplete Overlay -->
         <FrameLayout
             android:id="@+id/webStageContainer"
             android:layout_width="match_parent"
-            android:layout_height="0dp"
-            android:layout_weight="1">
+            android:layout_height="match_parent">
 
             <FrameLayout
                 android:id="@+id/webContainer"
@@ -179,7 +34,7 @@
                 android:gravity="center"
                 android:paddingStart="14dp"
                 android:paddingEnd="14dp"
-                android:text="Pull to refresh"
+                android:text="Pull to Refresh"
                 android:textSize="12sp"
                 android:fontFamily="sans-serif-medium"
                 android:visibility="gone" />
@@ -190,20 +45,169 @@
                 android:layout_height="wrap_content"
                 android:layout_marginStart="8dp"
                 android:layout_marginEnd="8dp"
-                android:layout_marginTop="2dp"
+                android:layout_marginTop="4dp"
                 android:orientation="vertical"
                 android:padding="6dp"
                 android:visibility="gone" />
         </FrameLayout>
 
-        <!-- Floating Minimal Liquid Glass Bottom Dock (54dp on Home -> 46dp on Websites) -->
+        <!-- GPU-Translated Top Chrome Group -->
+        <LinearLayout
+            android:id="@+id/topChromeGroup"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_gravity="top"
+            android:orientation="vertical">
+
+            <LinearLayout
+                android:id="@+id/topBar"
+                android:layout_width="match_parent"
+                android:layout_height="52dp"
+                android:layout_marginStart="6dp"
+                android:layout_marginEnd="6dp"
+                android:layout_marginTop="5dp"
+                android:layout_marginBottom="3dp"
+                android:orientation="horizontal"
+                android:gravity="center_vertical"
+                android:paddingStart="6dp"
+                android:paddingEnd="6dp">
+
+                <ImageButton
+                    android:id="@+id/btnShield"
+                    android:layout_width="38dp"
+                    android:layout_height="38dp"
+                    android:scaleType="centerInside"
+                    android:padding="9dp"
+                    android:contentDescription="Shield" />
+
+                <FrameLayout
+                    android:id="@+id/urlBarWrap"
+                    android:layout_width="0dp"
+                    android:layout_height="38dp"
+                    android:layout_weight="1"
+                    android:layout_marginStart="6dp"
+                    android:layout_marginEnd="6dp">
+
+                    <EditText
+                        android:id="@+id/etUrl"
+                        android:layout_width="match_parent"
+                        android:layout_height="match_parent"
+                        android:hint="Search or enter URL..."
+                        android:textColor="#F4F4F5"
+                        android:textColorHint="#71717A"
+                        android:fontFamily="sans-serif"
+                        android:paddingStart="13dp"
+                        android:paddingEnd="34dp"
+                        android:singleLine="true"
+                        android:selectAllOnFocus="true"
+                        android:imeOptions="actionGo"
+                        android:inputType="textUri"
+                        android:textSize="13.5sp" />
+
+                    <ImageButton
+                        android:id="@+id/btnUrlClear"
+                        android:layout_width="30dp"
+                        android:layout_height="30dp"
+                        android:layout_gravity="end|center_vertical"
+                        android:layout_marginEnd="4dp"
+                        android:background="@android:color/transparent"
+                        android:scaleType="centerInside"
+                        android:padding="7dp"
+                        android:visibility="gone"
+                        android:contentDescription="Clear URL" />
+                </FrameLayout>
+
+                <Button
+                    android:id="@+id/btnTabs"
+                    style="?android:attr/borderlessButtonStyle"
+                    android:layout_width="38dp"
+                    android:layout_height="38dp"
+                    android:minWidth="0dp"
+                    android:minHeight="0dp"
+                    android:layout_marginEnd="5dp"
+                    android:text="1"
+                    android:fontFamily="sans-serif-medium"
+                    android:textColor="#F4F4F5"
+                    android:textStyle="bold"
+                    android:textSize="13sp"
+                    android:padding="0dp" />
+
+                <ImageButton
+                    android:id="@+id/btnMenu"
+                    android:layout_width="38dp"
+                    android:layout_height="38dp"
+                    android:scaleType="centerInside"
+                    android:padding="9dp"
+                    android:contentDescription="Menu" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/layoutFind"
+                android:layout_width="match_parent"
+                android:layout_height="44dp"
+                android:layout_marginStart="6dp"
+                android:layout_marginEnd="6dp"
+                android:layout_marginBottom="3dp"
+                android:orientation="horizontal"
+                android:gravity="center_vertical"
+                android:paddingStart="8dp"
+                android:paddingEnd="6dp"
+                android:visibility="gone">
+
+                <EditText
+                    android:id="@+id/etFind"
+                    android:layout_width="0dp"
+                    android:layout_height="34dp"
+                    android:layout_weight="1"
+                    android:hint="Find in page..."
+                    android:textColor="#F4F4F5"
+                    android:textColorHint="#71717A"
+                    android:paddingStart="12dp"
+                    android:paddingEnd="12dp"
+                    android:singleLine="true"
+                    android:textSize="13sp" />
+
+                <Button
+                    android:id="@+id/btnFindNext"
+                    style="?android:attr/borderlessButtonStyle"
+                    android:layout_width="56dp"
+                    android:layout_height="34dp"
+                    android:layout_marginStart="4dp"
+                    android:text="Next"
+                    android:textAllCaps="false"
+                    android:textColor="#F4F4F5"
+                    android:textStyle="bold"
+                    android:textSize="12.5sp" />
+
+                <ImageButton
+                    android:id="@+id/btnFindClose"
+                    android:layout_width="34dp"
+                    android:layout_height="34dp"
+                    android:background="@android:color/transparent"
+                    android:scaleType="centerInside"
+                    android:padding="8dp"
+                    android:contentDescription="Close Find" />
+            </LinearLayout>
+
+            <ProgressBar
+                android:id="@+id/progressBar"
+                style="?android:attr/progressBarStyleHorizontal"
+                android:layout_width="match_parent"
+                android:layout_height="2dp"
+                android:max="100"
+                android:progressTint="#E4E4E7"
+                android:progressBackgroundTint="#1F2229"
+                android:visibility="gone" />
+        </LinearLayout>
+
+        <!-- GPU-Translated Floating Liquid Glass Bottom Dock -->
         <LinearLayout
             android:id="@+id/bottomBar"
             android:layout_width="match_parent"
-            android:layout_height="54dp"
+            android:layout_height="52dp"
+            android:layout_gravity="bottom"
             android:layout_marginStart="6dp"
             android:layout_marginEnd="6dp"
-            android:layout_marginTop="4dp"
             android:layout_marginBottom="5dp"
             android:orientation="horizontal"
             android:gravity="center"
@@ -272,9 +276,20 @@
                 android:contentDescription="Downloads" />
         </LinearLayout>
 
-    </LinearLayout>
+    </FrameLayout>
 
-    <!-- Floating In-App OTA Update Bubble (Anchored smoothly above Bottom Dock) -->
+    <!-- Floating Minimized Music Player Pill -->
+    <FrameLayout
+        android:id="@+id/miniMusicBarContainer"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom"
+        android:layout_marginStart="10dp"
+        android:layout_marginEnd="10dp"
+        android:layout_marginBottom="64dp"
+        android:visibility="gone" />
+
+    <!-- Floating In-App OTA Update Bubble -->
     <FrameLayout
         android:id="@+id/updateBubbleContainer"
         android:layout_width="match_parent"
@@ -285,9 +300,18 @@
         android:layout_marginBottom="66dp"
         android:visibility="gone" />
 
-    <!-- Hardware-Accelerated Embedded Fullscreen Tab Switcher Overlay (120Hz Smooth) -->
+    <!-- Embedded Fullscreen Tab Switcher Overlay -->
     <FrameLayout
         android:id="@+id/tabSwitcherOverlay"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:clickable="true"
+        android:focusable="true"
+        android:visibility="gone" />
+
+    <!-- Embedded Fullscreen Native PDF Reader & Gesture Video Player Overlay -->
+    <FrameLayout
+        android:id="@+id/mediaPdfOverlay"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:clickable="true"
@@ -303,7 +327,7 @@
         android:focusable="true"
         android:visibility="gone" />
 
-    <!-- Dedicated Fullscreen HTML5 Video Layer (YouTube / Movies) -->
+    <!-- Dedicated Fullscreen HTML5 Video Layer -->
     <FrameLayout
         android:id="@+id/fullscreenVideoContainer"
         android:layout_width="match_parent"
