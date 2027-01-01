@@ -5,58 +5,21 @@
     android:layout_height="match_parent"
     android:background="#0B0C0E">
 
-    <!-- Zero-Reflow GPU Shell: WebView NEVER resizes during scroll animations! -->
-    <FrameLayout
+    <!-- Clean Non-Overlapping Chrome Shell (Zero Text Bleed, Zero Clipped Bottom) -->
+    <LinearLayout
         android:id="@+id/rootLayout"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
+        android:orientation="vertical"
         android:focusable="true"
         android:focusableInTouchMode="true"
         android:background="#0B0C0E">
 
-        <!-- Full-Height Webpage Viewport + Pull-to-Refresh + Autocomplete Overlay -->
-        <FrameLayout
-            android:id="@+id/webStageContainer"
-            android:layout_width="match_parent"
-            android:layout_height="match_parent">
-
-            <FrameLayout
-                android:id="@+id/webContainer"
-                android:layout_width="match_parent"
-                android:layout_height="match_parent" />
-
-            <TextView
-                android:id="@+id/tvPullRefreshPill"
-                android:layout_width="wrap_content"
-                android:layout_height="32dp"
-                android:layout_gravity="top|center_horizontal"
-                android:layout_marginTop="10dp"
-                android:gravity="center"
-                android:paddingStart="14dp"
-                android:paddingEnd="14dp"
-                android:text="Pull to Refresh"
-                android:textSize="12sp"
-                android:fontFamily="sans-serif-medium"
-                android:visibility="gone" />
-
-            <LinearLayout
-                android:id="@+id/layoutSuggestions"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="8dp"
-                android:layout_marginEnd="8dp"
-                android:layout_marginTop="4dp"
-                android:orientation="vertical"
-                android:padding="6dp"
-                android:visibility="gone" />
-        </FrameLayout>
-
-        <!-- GPU-Translated Top Chrome Group -->
+        <!-- Top Chrome Group (Address Bar + Find Bar + Progress Hairline) -->
         <LinearLayout
             android:id="@+id/topChromeGroup"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_gravity="top"
             android:orientation="vertical">
 
             <LinearLayout
@@ -65,7 +28,7 @@
                 android:layout_height="52dp"
                 android:layout_marginStart="6dp"
                 android:layout_marginEnd="6dp"
-                android:layout_marginTop="5dp"
+                android:layout_marginTop="4dp"
                 android:layout_marginBottom="3dp"
                 android:orientation="horizontal"
                 android:gravity="center_vertical"
@@ -200,15 +163,53 @@
                 android:visibility="gone" />
         </LinearLayout>
 
-        <!-- GPU-Translated Floating Liquid Glass Bottom Dock -->
+        <!-- Clean Framed Webpage Viewport + Pull-to-Refresh + Autocomplete Overlay -->
+        <FrameLayout
+            android:id="@+id/webStageContainer"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1">
+
+            <FrameLayout
+                android:id="@+id/webContainer"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent" />
+
+            <TextView
+                android:id="@+id/tvPullRefreshPill"
+                android:layout_width="wrap_content"
+                android:layout_height="32dp"
+                android:layout_gravity="top|center_horizontal"
+                android:layout_marginTop="10dp"
+                android:gravity="center"
+                android:paddingStart="14dp"
+                android:paddingEnd="14dp"
+                android:text="Pull to Refresh"
+                android:textSize="12sp"
+                android:fontFamily="sans-serif-medium"
+                android:visibility="gone" />
+
+            <LinearLayout
+                android:id="@+id/layoutSuggestions"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:layout_marginEnd="8dp"
+                android:layout_marginTop="4dp"
+                android:orientation="vertical"
+                android:padding="6dp"
+                android:visibility="gone" />
+        </FrameLayout>
+
+        <!-- Solid-Frosted Liquid Glass Bottom Dock (Zero Overlap Over Webpages) -->
         <LinearLayout
             android:id="@+id/bottomBar"
             android:layout_width="match_parent"
             android:layout_height="52dp"
-            android:layout_gravity="bottom"
             android:layout_marginStart="6dp"
             android:layout_marginEnd="6dp"
-            android:layout_marginBottom="5dp"
+            android:layout_marginTop="3dp"
+            android:layout_marginBottom="4dp"
             android:orientation="horizontal"
             android:gravity="center"
             android:paddingStart="4dp"
@@ -276,7 +277,7 @@
                 android:contentDescription="Downloads" />
         </LinearLayout>
 
-    </FrameLayout>
+    </LinearLayout>
 
     <!-- Floating Minimized Music Player Pill -->
     <FrameLayout

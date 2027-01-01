@@ -76,6 +76,7 @@ public class DownloadService extends Service {
         public static final int STATUS_FAILED = 4;
 
         public final String url;
+        public volatile String resolvedUrl;
         public String fileName;
         public final String userAgent;
         public final String cookie;
@@ -89,13 +90,36 @@ public class DownloadService extends Service {
         public volatile File stagingFile;
         public volatile String savedDisplayPath = "Downloads/NOVA Browser";
         public volatile String errorMsg = "";
+        public volatile String probedMime = null;
+
+        // Per-chunk resumable state for true 4x parallel Pause & Resume
+        public volatile boolean chunksInitialized = false;
+        public final long[] chunkStarts = new long[CHUNK_COUNT];
+        public final long[] chunkEnds = new long[CHUNK_COUNT];
+        public final long[] chunkCurrent = new long[CHUNK_COUNT];
+
+        // Synchronization & instant socket abort on Pause/Cancel
+        public final Object workerLock = new Object();
+        public final CopyOnWriteArrayList<HttpURLConnection> activeConnections = new CopyOnWriteArrayList<>();
 
         public TurboDownloadTask(String url, String fileName, String userAgent, String cookie, String referer) {
             this.url = url;
+            this.resolvedUrl = url;
             this.fileName = sanitizeFileName(fileName);
             this.userAgent = userAgent;
             this.cookie = cookie;
             this.referer = referer;
+        }
+
+        public void abortActiveSocketsAsync() {
+            if (activeConnections.isEmpty()) return;
+            final List<HttpURLConnection> snapshot = new java.util.ArrayList<>(activeConnections);
+            activeConnections.clear();
+            CHUNK_POOL.submit(() -> {
+                for (HttpURLConnection c : snapshot) {
+                    try { c.disconnect(); } catch (Exception ignored) {}
+                }
+            });
         }
     }
 
@@ -137,7 +161,8 @@ public class DownloadService extends Service {
 
     private static String guessMimeType(String fileName, String fallback) {
         if (fallback != null && !fallback.isEmpty() && !"application/octet-stream".equals(fallback)) {
-            return fallback;
+            int semi = fallback.indexOf(';');
+            return semi != -1 ? fallback.substring(0, semi).trim() : fallback.trim();
         }
         int dot = fileName.lastIndexOf('.');
         if (dot > 0 && dot < fileName.length() - 1) {
@@ -158,12 +183,40 @@ public class DownloadService extends Service {
         TASK_POOL.submit(() -> executeDownloadTask(appCtx, task));
     }
 
+    public static void pauseDownload(TurboDownloadTask task) {
+        if (task == null) return;
+        if (task.status == TurboDownloadTask.STATUS_DOWNLOADING) {
+            task.status = TurboDownloadTask.STATUS_PAUSED;
+            task.speedBytesPerSec = 0L;
+            task.abortActiveSocketsAsync();
+        }
+    }
+
+    public static void cancelDownload(TurboDownloadTask task) {
+        if (task == null) return;
+        task.status = TurboDownloadTask.STATUS_CANCELLED;
+        task.speedBytesPerSec = 0L;
+        task.abortActiveSocketsAsync();
+        TASK_POOL.submit(() -> {
+            synchronized (task.workerLock) {
+                if (task.stagingFile != null && task.stagingFile.exists()) {
+                    task.stagingFile.delete();
+                }
+            }
+        });
+    }
+
     public static void resumeDownload(Context ctx, TurboDownloadTask task) {
         if (task == null) return;
         Context appCtx = ctx.getApplicationContext();
-        if (task.status == TurboDownloadTask.STATUS_DOWNLOADING) return;
+        if (task.status == TurboDownloadTask.STATUS_DOWNLOADING
+                || task.status == TurboDownloadTask.STATUS_COMPLETED
+                || task.status == TurboDownloadTask.STATUS_CANCELLED) {
+            return;
+        }
         task.status = TurboDownloadTask.STATUS_DOWNLOADING;
         task.errorMsg = "";
+        task.speedBytesPerSec = 0L;
         ensureServiceStarted(appCtx);
         TASK_POOL.submit(() -> executeDownloadTask(appCtx, task));
     }
@@ -220,128 +273,172 @@ public class DownloadService extends Service {
         }
     }
 
-    private static HttpURLConnection openConfiguredConnection(String urlStr, String ua, String cookie, String referer) throws IOException {
+    /** Follows all HTTP/HTTPS redirects manually (fixes CDN redirects on HEAD, GET, and Range calls). */
+    private static HttpURLConnection openConnectionWithRedirects(
+            String urlStr, String method, String ua, String cookie, String referer, String rangeHeader, TurboDownloadTask task) throws IOException {
         String current = urlStr;
-        for (int hops = 0; hops < 6; hops++) {
-            HttpURLConnection conn = (HttpURLConnection) new URL(current).openConnection();
+        for (int hops = 0; hops < 7; hops++) {
+            URL u = new URL(current);
+            HttpURLConnection conn = (HttpURLConnection) u.openConnection();
+            conn.setRequestMethod(method);
             conn.setInstanceFollowRedirects(false);
             conn.setConnectTimeout(12000);
             conn.setReadTimeout(20000);
             if (ua != null && !ua.isEmpty()) conn.setRequestProperty("User-Agent", ua);
             if (cookie != null && !cookie.isEmpty()) conn.setRequestProperty("Cookie", cookie);
             if (referer != null && !referer.isEmpty()) conn.setRequestProperty("Referer", referer);
+            if (rangeHeader != null && !rangeHeader.isEmpty()) conn.setRequestProperty("Range", rangeHeader);
+            if (task != null) task.activeConnections.add(conn);
+
             int code = conn.getResponseCode();
             if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
                 String next = conn.getHeaderField("Location");
+                if (task != null) task.activeConnections.remove(conn);
                 conn.disconnect();
-                if (next == null || next.isEmpty()) throw new IOException("Redirect without location");
-                current = next;
+                if (next == null || next.isEmpty()) throw new IOException("Broken redirect");
+                // Support relative redirect URLs cleanly
+                current = new URL(u, next).toString();
+                if (task != null) task.resolvedUrl = current;
                 continue;
             }
+            if (task != null) task.resolvedUrl = current;
             return conn;
         }
         throw new IOException("Too many redirects");
     }
 
     private static void executeDownloadTask(Context appCtx, TurboDownloadTask task) {
-        try {
-            if (task.stagingFile == null) {
-                task.stagingFile = new File(getStagingDir(appCtx), System.currentTimeMillis() + "_" + task.fileName + ".part");
-            }
-
-            // Probe length & Accept-Ranges using HEAD
-            boolean supportsRanges = false;
-            long probedLen = -1L;
-            String probedMime = null;
-            HttpURLConnection head = null;
+        synchronized (task.workerLock) {
+            if (task.status != TurboDownloadTask.STATUS_DOWNLOADING) return;
             try {
-                head = (HttpURLConnection) new URL(task.url).openConnection();
-                head.setRequestMethod("HEAD");
-                head.setInstanceFollowRedirects(true);
-                head.setConnectTimeout(9000);
-                head.setReadTimeout(9000);
-                if (task.userAgent != null) head.setRequestProperty("User-Agent", task.userAgent);
-                if (task.cookie != null) head.setRequestProperty("Cookie", task.cookie);
-                if (task.referer != null) head.setRequestProperty("Referer", task.referer);
-                int code = head.getResponseCode();
-                if (code >= 200 && code < 300) {
-                    probedLen = head.getContentLengthLong();
-                    probedMime = head.getContentType();
-                    String acceptRanges = head.getHeaderField("Accept-Ranges");
-                    supportsRanges = acceptRanges != null && acceptRanges.toLowerCase(Locale.US).contains("bytes");
+                if (task.stagingFile == null) {
+                    task.stagingFile = new File(getStagingDir(appCtx), System.currentTimeMillis() + "_" + task.fileName + ".part");
                 }
-            } catch (Exception ignored) {
-            } finally {
-                if (head != null) head.disconnect();
-            }
 
-            if (probedLen > 0) task.totalBytes = probedLen;
+                // If resuming an already-initialized 4x multi-segment task, jump straight into 4x chunk resume!
+                if (task.chunksInitialized && task.isMultiSegment && task.totalBytes > 0 && task.stagingFile.exists()) {
+                    downloadMultiSegment(task);
+                } else {
+                    // Fresh download (or single-stream resume): probe metadata via HEAD if totalBytes unknown
+                    boolean supportsRanges = false;
+                    if (task.totalBytes <= 0 || !task.chunksInitialized) {
+                        HttpURLConnection head = null;
+                        try {
+                            head = openConnectionWithRedirects(task.resolvedUrl, "HEAD",
+                                    task.userAgent, task.cookie, task.referer, null, task);
+                            int code = head.getResponseCode();
+                            if (code >= 200 && code < 300) {
+                                long len = head.getContentLengthLong();
+                                if (len > 0) task.totalBytes = len;
+                                String ct = head.getContentType();
+                                if (ct != null && !ct.isEmpty()) task.probedMime = ct;
+                                String ar = head.getHeaderField("Accept-Ranges");
+                                supportsRanges = ar != null && ar.toLowerCase(Locale.US).contains("bytes");
+                            }
+                        } catch (Exception ignored) {
+                        } finally {
+                            if (head != null) {
+                                task.activeConnections.remove(head);
+                                head.disconnect();
+                            }
+                        }
+                    }
 
-            boolean canMulti = supportsRanges
-                    && task.totalBytes >= MIN_MULTI_SEGMENT_BYTES
-                    && task.downloadedBytes.get() == 0L;
+                    if (task.status != TurboDownloadTask.STATUS_DOWNLOADING) return;
 
-            if (canMulti) {
-                task.isMultiSegment = true;
-                downloadMultiSegment(task);
-            } else {
-                task.isMultiSegment = false;
-                downloadSingleStream(task);
-            }
+                    boolean canMulti = supportsRanges
+                            && task.totalBytes >= MIN_MULTI_SEGMENT_BYTES
+                            && task.downloadedBytes.get() == 0L;
 
-            if (task.status == TurboDownloadTask.STATUS_DOWNLOADING) {
-                exportStagingFileToMediaStore(appCtx, task, guessMimeType(task.fileName, probedMime));
-                if (task.stagingFile.exists()) task.stagingFile.delete();
-                task.status = TurboDownloadTask.STATUS_COMPLETED;
+                    if (canMulti) {
+                        task.isMultiSegment = true;
+                        downloadMultiSegment(task);
+                    } else {
+                        task.isMultiSegment = false;
+                        downloadSingleStream(task);
+                    }
+                }
+
+                if (task.status == TurboDownloadTask.STATUS_DOWNLOADING) {
+                    exportStagingFileToMediaStore(appCtx, task, guessMimeType(task.fileName, task.probedMime));
+                    if (task.stagingFile.exists()) task.stagingFile.delete();
+                    task.status = TurboDownloadTask.STATUS_COMPLETED;
+                    task.speedBytesPerSec = 0L;
+                    MAIN_HANDLER.post(() -> Toast.makeText(appCtx, "Downloaded: " + task.fileName, Toast.LENGTH_SHORT).show());
+                } else if (task.status == TurboDownloadTask.STATUS_CANCELLED) {
+                    if (task.stagingFile.exists()) task.stagingFile.delete();
+                }
+            } catch (Exception e) {
+                if (task.status == TurboDownloadTask.STATUS_DOWNLOADING) {
+                    task.status = TurboDownloadTask.STATUS_FAILED;
+                    task.errorMsg = e.getMessage() != null ? e.getMessage() : "Network error";
+                }
                 task.speedBytesPerSec = 0L;
-                MAIN_HANDLER.post(() -> Toast.makeText(appCtx, "Downloaded: " + task.fileName, Toast.LENGTH_SHORT).show());
-            } else if (task.status == TurboDownloadTask.STATUS_CANCELLED) {
-                if (task.stagingFile.exists()) task.stagingFile.delete();
             }
-        } catch (Exception e) {
-            if (task.status == TurboDownloadTask.STATUS_DOWNLOADING) {
-                task.status = TurboDownloadTask.STATUS_FAILED;
-                task.errorMsg = e.getMessage() != null ? e.getMessage() : "Network error";
-            }
-            task.speedBytesPerSec = 0L;
         }
     }
 
+    /** True Resumable 4x Parallel Chunk Downloader with Smooth EMA Speedometer. */
     private static void downloadMultiSegment(TurboDownloadTask task) throws Exception {
-        long total = task.totalBytes;
-        try (RandomAccessFile raf = new RandomAccessFile(task.stagingFile, "rw")) {
-            raf.setLength(total);
+        final long total = task.totalBytes;
+
+        if (!task.chunksInitialized) {
+            try (RandomAccessFile raf = new RandomAccessFile(task.stagingFile, "rw")) {
+                raf.setLength(total);
+            }
+            long chunkSize = total / CHUNK_COUNT;
+            for (int i = 0; i < CHUNK_COUNT; i++) {
+                task.chunkStarts[i] = i * chunkSize;
+                task.chunkEnds[i] = (i == CHUNK_COUNT - 1) ? (total - 1) : ((i + 1) * chunkSize - 1);
+                task.chunkCurrent[i] = task.chunkStarts[i];
+            }
+            task.downloadedBytes.set(0L);
+            task.chunksInitialized = true;
+        } else {
+            // Recompute exact downloadedBytes from chunk cursors before resuming
+            long sumDone = 0L;
+            for (int i = 0; i < CHUNK_COUNT; i++) {
+                sumDone += Math.max(0L, task.chunkCurrent[i] - task.chunkStarts[i]);
+            }
+            task.downloadedBytes.set(sumDone);
         }
 
-        long chunkSize = total / CHUNK_COUNT;
-        CountDownLatch latch = new CountDownLatch(CHUNK_COUNT);
-        AtomicBoolean failed = new AtomicBoolean(false);
+        // Count how many chunks still have remaining bytes
+        int remainingChunks = 0;
+        for (int i = 0; i < CHUNK_COUNT; i++) {
+            if (task.chunkCurrent[i] <= task.chunkEnds[i]) remainingChunks++;
+        }
+        if (remainingChunks == 0) return;
+
+        final CountDownLatch latch = new CountDownLatch(remainingChunks);
+        final AtomicBoolean failed = new AtomicBoolean(false);
         final Exception[] firstErr = new Exception[1];
 
-        // Speed monitor
-        final long[] prevBytes = {0L};
+        final long[] prevBytes = {task.downloadedBytes.get()};
         final long[] prevTime = {System.currentTimeMillis()};
+        final double[] emaSpeed = {0.0};
 
         for (int i = 0; i < CHUNK_COUNT; i++) {
-            final long start = i * chunkSize;
-            final long end = (i == CHUNK_COUNT - 1) ? (total - 1) : ((i + 1) * chunkSize - 1);
+            if (task.chunkCurrent[i] > task.chunkEnds[i]) continue;
+            final int chunkIdx = i;
+            final long startPos = task.chunkCurrent[chunkIdx];
+            final long endPos = task.chunkEnds[chunkIdx];
+
             CHUNK_POOL.submit(() -> {
                 HttpURLConnection conn = null;
                 try {
-                    conn = (HttpURLConnection) new URL(task.url).openConnection();
-                    conn.setInstanceFollowRedirects(true);
-                    conn.setConnectTimeout(12000);
-                    conn.setReadTimeout(20000);
-                    if (task.userAgent != null) conn.setRequestProperty("User-Agent", task.userAgent);
-                    if (task.cookie != null) conn.setRequestProperty("Cookie", task.cookie);
-                    if (task.referer != null) conn.setRequestProperty("Referer", task.referer);
-                    conn.setRequestProperty("Range", "bytes=" + start + "-" + end);
+                    conn = openConnectionWithRedirects(
+                            task.resolvedUrl, "GET",
+                            task.userAgent, task.cookie, task.referer,
+                            "bytes=" + startPos + "-" + endPos, task);
 
                     int code = conn.getResponseCode();
-                    if (code != 206 && code != 200) throw new IOException("HTTP " + code);
+                    if (code != 206 && !(code == 200 && startPos == 0)) {
+                        throw new IOException("HTTP " + code);
+                    }
 
                     byte[] buf = new byte[IO_BUFFER_SIZE];
-                    long pos = start;
+                    long pos = startPos;
                     try (InputStream in = conn.getInputStream();
                          RandomAccessFile out = new RandomAccessFile(task.stagingFile, "rw")) {
                         out.seek(pos);
@@ -350,26 +447,38 @@ public class DownloadService extends Service {
                             if (task.status != TurboDownloadTask.STATUS_DOWNLOADING || failed.get()) {
                                 return;
                             }
-                            out.write(buf, 0, n);
-                            pos += n;
-                            long nowTotal = task.downloadedBytes.addAndGet(n);
+                            long leftInChunk = (endPos - pos) + 1L;
+                            int toWrite = (int) Math.min(n, leftInChunk);
+                            if (toWrite <= 0) break;
+
+                            out.write(buf, 0, toWrite);
+                            pos += toWrite;
+                            task.chunkCurrent[chunkIdx] = pos;
+                            long nowTotal = task.downloadedBytes.addAndGet(toWrite);
+
                             long nowMs = System.currentTimeMillis();
                             synchronized (prevTime) {
                                 long dt = nowMs - prevTime[0];
-                                if (dt >= 400) {
-                                    task.speedBytesPerSec = ((nowTotal - prevBytes[0]) * 1000L) / dt;
+                                if (dt >= 750) {
+                                    double inst = ((nowTotal - prevBytes[0]) * 1000.0) / dt;
+                                    emaSpeed[0] = (emaSpeed[0] <= 1.0) ? inst : (0.35 * inst + 0.65 * emaSpeed[0]);
+                                    task.speedBytesPerSec = Math.max(0L, Math.round(emaSpeed[0]));
                                     prevBytes[0] = nowTotal;
                                     prevTime[0] = nowMs;
                                 }
                             }
+                            if (pos > endPos) break;
                         }
                     }
                 } catch (Exception e) {
-                    if (failed.compareAndSet(false, true)) {
+                    if (task.status == TurboDownloadTask.STATUS_DOWNLOADING && failed.compareAndSet(false, true)) {
                         firstErr[0] = e;
                     }
                 } finally {
-                    if (conn != null) conn.disconnect();
+                    if (conn != null) {
+                        task.activeConnections.remove(conn);
+                        try { conn.disconnect(); } catch (Exception ignored) {}
+                    }
                     latch.countDown();
                 }
             });
@@ -385,24 +494,33 @@ public class DownloadService extends Service {
         long existing = (task.stagingFile.exists()) ? task.stagingFile.length() : 0L;
         HttpURLConnection conn = null;
         try {
-            conn = openConfiguredConnection(task.url, task.userAgent, task.cookie, task.referer);
             boolean resuming = false;
             if (existing > 0L) {
-                conn.disconnect();
-                conn = (HttpURLConnection) new URL(task.url).openConnection();
-                conn.setInstanceFollowRedirects(true);
-                conn.setConnectTimeout(12000);
-                conn.setReadTimeout(20000);
-                if (task.userAgent != null) conn.setRequestProperty("User-Agent", task.userAgent);
-                if (task.cookie != null) conn.setRequestProperty("Cookie", task.cookie);
-                if (task.referer != null) conn.setRequestProperty("Referer", task.referer);
-                conn.setRequestProperty("Range", "bytes=" + existing + "-");
+                conn = openConnectionWithRedirects(
+                        task.resolvedUrl, "GET",
+                        task.userAgent, task.cookie, task.referer,
+                        "bytes=" + existing + "-", task);
                 int code = conn.getResponseCode();
                 if (code == 206) {
                     resuming = true;
                     long rem = conn.getContentLengthLong();
                     if (rem > 0) task.totalBytes = existing + rem;
                     task.downloadedBytes.set(existing);
+                } else if (code == 416) {
+                    // Stale/oversized part file -> restart cleanly from byte 0
+                    task.activeConnections.remove(conn);
+                    conn.disconnect();
+                    if (task.stagingFile.exists()) task.stagingFile.delete();
+                    existing = 0L;
+                    task.downloadedBytes.set(0L);
+                    conn = openConnectionWithRedirects(
+                            task.resolvedUrl, "GET",
+                            task.userAgent, task.cookie, task.referer,
+                            null, task);
+                    int retryCode = conn.getResponseCode();
+                    if (retryCode < 200 || retryCode >= 300) throw new IOException("HTTP " + retryCode);
+                    long len = conn.getContentLengthLong();
+                    if (len > 0) task.totalBytes = len;
                 } else if (code >= 200 && code < 300) {
                     existing = 0L;
                     task.downloadedBytes.set(0L);
@@ -412,15 +530,22 @@ public class DownloadService extends Service {
                     throw new IOException("HTTP " + code);
                 }
             } else {
+                conn = openConnectionWithRedirects(
+                        task.resolvedUrl, "GET",
+                        task.userAgent, task.cookie, task.referer,
+                        null, task);
                 int code = conn.getResponseCode();
                 if (code < 200 || code >= 300) throw new IOException("HTTP " + code);
                 long len = conn.getContentLengthLong();
                 if (len > 0) task.totalBytes = len;
+                String ct = conn.getContentType();
+                if (ct != null && !ct.isEmpty()) task.probedMime = ct;
             }
 
             byte[] buf = new byte[IO_BUFFER_SIZE];
             long lastMs = System.currentTimeMillis();
             long lastBytes = task.downloadedBytes.get();
+            double emaSpeed = 0.0;
 
             try (InputStream in = conn.getInputStream();
                  FileOutputStream fos = new FileOutputStream(task.stagingFile, resuming)) {
@@ -432,15 +557,20 @@ public class DownloadService extends Service {
                     fos.write(buf, 0, n);
                     long cur = task.downloadedBytes.addAndGet(n);
                     long now = System.currentTimeMillis();
-                    if (now - lastMs >= 400) {
-                        task.speedBytesPerSec = ((cur - lastBytes) * 1000L) / (now - lastMs);
+                    if (now - lastMs >= 750) {
+                        double inst = ((cur - lastBytes) * 1000.0) / (now - lastMs);
+                        emaSpeed = (emaSpeed <= 1.0) ? inst : (0.35 * inst + 0.65 * emaSpeed);
+                        task.speedBytesPerSec = Math.max(0L, Math.round(emaSpeed));
                         lastMs = now;
                         lastBytes = cur;
                     }
                 }
             }
         } finally {
-            if (conn != null) conn.disconnect();
+            if (conn != null) {
+                task.activeConnections.remove(conn);
+                try { conn.disconnect(); } catch (Exception ignored) {}
+            }
         }
     }
 

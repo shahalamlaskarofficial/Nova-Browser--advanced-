@@ -138,7 +138,7 @@ public class MainActivity extends AppCompatActivity {
     private static final String DEV_NAME = BrandConfig.DEV_NAME;
     private static final String DEV_EMAIL = BrandConfig.DEV_EMAIL;
     private static final String DEV_GITHUB = BrandConfig.GITHUB_PROFILE_URL;
-    private static final String APP_VERSION = "5.8";
+    private static final String APP_VERSION = "5.9";
     private static final int MAX_SYNCED_DOMAINS = 550000; // Up to 5.5 Lakh domains (0 MB JVM Heap via mmap!)
     private static final int MAX_HOST_CACHE = 320;        // Tight low-RAM cache
     private static final int MAX_ICON_CACHE = 32;
@@ -917,7 +917,7 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    private FrameLayout rootLayout, webStageContainer, webContainer, fullscreenVideoContainer, tabSwitcherOverlay, updateBubbleContainer, onboardingOverlay;
+    private FrameLayout webStageContainer, webContainer, fullscreenVideoContainer, tabSwitcherOverlay, updateBubbleContainer, onboardingOverlay;
     private FrameLayout mediaPdfOverlay, miniMusicBarContainer;
     private LinearLayout topChromeGroup;
     private PdfStudioOverlay pdfStudio;
@@ -929,6 +929,7 @@ public class MainActivity extends AppCompatActivity {
     private String lastHomeStatsSig = "";
     private boolean barsCurrentlyHidden = false;
     private long lastBarToggleMs = 0L;
+    private int scrollAccumDy = 0;
     private final Set<String> httpFallbackHosts = ConcurrentHashMap.newKeySet();
     private ActivityResultLauncher<Intent> pdfFilePickerLauncher;
     private ActivityResultLauncher<Intent> imagesToPdfPickerLauncher;
@@ -945,7 +946,7 @@ public class MainActivity extends AppCompatActivity {
     private TextView tvPullRefreshPill;
     private ImageButton btnBack, btnForward, btnReload, btnHome, btnBookmarks, btnDownloads;
     private Button btnTabs, btnFindNext;
-    private LinearLayout topBar, bottomBar, layoutFind, layoutSuggestions;
+    private LinearLayout rootLayout, topBar, bottomBar, layoutFind, layoutSuggestions;
 
     private final List<WebView> tabs = new ArrayList<>();
     private final Map<WebView, Bitmap> tabThumbnails = new HashMap<>();
@@ -1972,67 +1973,75 @@ public class MainActivity extends AppCompatActivity {
     }
 
     /**
-     * 120Hz GPU-Only Bar Hide/Show Engine.
-     * ZERO setLayoutParams(), ZERO requestLayout(), ZERO WebView resize/reflow during article scrolling!
+     * Smooth Zero-Overlap Bar Hide/Show Engine:
+     * - Bars live cleanly ABOVE and BELOW webStageContainer (zero text bleed, zero clipped bottom!).
+     * - On hide: glides bars off on the GPU (130ms, withLayer), then collapses GONE in ONE single pass.
+     * - On show: restores VISIBLE once, then glides bars smoothly into place on the GPU (140ms, withLayer).
      */
     private void animateBarsToDp(int targetDp) {
         if (isFullScreen) return;
         boolean wantHidden = (targetDp == 0);
-        if (currentBarHeightDp == targetDp && barsCurrentlyHidden == wantHidden) return;
+        if (barsCurrentlyHidden == wantHidden && currentBarHeightDp == targetDp) return;
         currentBarHeightDp = targetDp;
         barsCurrentlyHidden = wantHidden;
 
-        if (topChromeGroup == null || bottomBar == null || webStageContainer == null) return;
+        if (topChromeGroup == null || bottomBar == null) return;
 
-        final int topInsetPx = dp(60);
-        final int botHidePx = dp(isBottomAddressBar ? 124 : 68);
-        final int topHidePx = dp(isBottomAddressBar ? 124 : -68);
+        final float topSlidePx = dp(isBottomAddressBar ? 58 : -58);
+        final float botSlidePx = dp(58);
 
         topChromeGroup.animate().cancel();
         bottomBar.animate().cancel();
-        webStageContainer.animate().cancel();
 
         if (wantHidden) {
+            if (topChromeGroup.getVisibility() == View.GONE && bottomBar.getVisibility() == View.GONE) return;
             topChromeGroup.animate()
-                    .translationY(topHidePx)
+                    .translationY(topSlidePx)
                     .alpha(0f)
-                    .setDuration(145)
+                    .setDuration(130)
                     .setInterpolator(smoothEase)
                     .withLayer()
+                    .withEndAction(() -> {
+                        if (barsCurrentlyHidden && topChromeGroup != null) {
+                            topChromeGroup.setVisibility(View.GONE);
+                            topChromeGroup.setTranslationY(0f);
+                        }
+                    })
                     .start();
             bottomBar.animate()
-                    .translationY(botHidePx)
+                    .translationY(botSlidePx)
                     .alpha(0f)
-                    .setDuration(145)
+                    .setDuration(130)
                     .setInterpolator(smoothEase)
                     .withLayer()
+                    .withEndAction(() -> {
+                        if (barsCurrentlyHidden && bottomBar != null) {
+                            bottomBar.setVisibility(View.GONE);
+                            bottomBar.setTranslationY(0f);
+                        }
+                    })
                     .start();
-            if (!isBottomAddressBar) {
-                webStageContainer.animate()
-                        .translationY(0f)
-                        .setDuration(145)
-                        .setInterpolator(smoothEase)
-                        .withLayer()
-                        .start();
-            }
         } else {
+            boolean wasGone = (topChromeGroup.getVisibility() != View.VISIBLE || bottomBar.getVisibility() != View.VISIBLE);
+            topChromeGroup.setVisibility(View.VISIBLE);
+            bottomBar.setVisibility(View.VISIBLE);
+            if (wasGone) {
+                topChromeGroup.setTranslationY(topSlidePx * 0.55f);
+                topChromeGroup.setAlpha(0f);
+                bottomBar.setTranslationY(botSlidePx * 0.55f);
+                bottomBar.setAlpha(0f);
+            }
             topChromeGroup.animate()
                     .translationY(0f)
                     .alpha(1f)
-                    .setDuration(145)
+                    .setDuration(140)
                     .setInterpolator(smoothEase)
                     .withLayer()
                     .start();
             bottomBar.animate()
                     .translationY(0f)
                     .alpha(1f)
-                    .setDuration(145)
-                    .setInterpolator(smoothEase)
-                    .withLayer()
-                    .start();
-            webStageContainer.animate()
-                    .translationY(isBottomAddressBar ? 0f : topInsetPx)
-                    .setDuration(145)
+                    .setDuration(140)
                     .setInterpolator(smoothEase)
                     .withLayer()
                     .start();
@@ -2108,54 +2117,48 @@ public class MainActivity extends AppCompatActivity {
         updateDownloadDockBadge();
     }
 
-    /** Switches Top vs Bottom (Safari) Chrome cleanly using FrameLayout gravities (Zero WebView detach!). */
+    /** Reorders Top Chrome vs Bottom (Safari) Chrome cleanly inside LinearLayout ONLY when toggled. */
     private void applyToolbarPosition() {
-        if (topChromeGroup == null || bottomBar == null || webStageContainer == null) return;
+        if (rootLayout == null || topChromeGroup == null || webStageContainer == null || bottomBar == null) return;
         if (appliedBottomBarState == isBottomAddressBar) return;
         appliedBottomBarState = isBottomAddressBar;
 
-        FrameLayout.LayoutParams topGroupLp = (FrameLayout.LayoutParams) topChromeGroup.getLayoutParams();
-        FrameLayout.LayoutParams stageLp = (FrameLayout.LayoutParams) webStageContainer.getLayoutParams();
-
+        rootLayout.removeAllViews();
         if (isBottomAddressBar) {
-            topGroupLp.gravity = Gravity.BOTTOM;
-            topGroupLp.bottomMargin = dp(60);
-            topGroupLp.topMargin = 0;
-            stageLp.topMargin = 0;
-            stageLp.bottomMargin = 0;
-            webStageContainer.setTranslationY(0f);
+            rootLayout.addView(webStageContainer);
+            rootLayout.addView(topChromeGroup);
+            rootLayout.addView(bottomBar);
         } else {
-            topGroupLp.gravity = Gravity.TOP;
-            topGroupLp.topMargin = 0;
-            topGroupLp.bottomMargin = 0;
-            stageLp.topMargin = 0;
-            stageLp.bottomMargin = 0;
-            webStageContainer.setTranslationY(barsCurrentlyHidden ? 0f : dp(60));
+            rootLayout.addView(topChromeGroup);
+            rootLayout.addView(webStageContainer);
+            rootLayout.addView(bottomBar);
         }
-        topChromeGroup.setLayoutParams(topGroupLp);
-        webStageContainer.setLayoutParams(stageLp);
+
+        topChromeGroup.setVisibility(View.VISIBLE);
         topChromeGroup.setTranslationY(0f);
         topChromeGroup.setAlpha(1f);
+        bottomBar.setVisibility(View.VISIBLE);
         bottomBar.setTranslationY(0f);
         bottomBar.setAlpha(1f);
         barsCurrentlyHidden = false;
+        scrollAccumDy = 0;
         currentBarHeightDp = isOnHomePage ? 54 : 46;
 
         if (layoutSuggestions != null && layoutSuggestions.getLayoutParams() instanceof FrameLayout.LayoutParams) {
             FrameLayout.LayoutParams sLp = (FrameLayout.LayoutParams) layoutSuggestions.getLayoutParams();
             sLp.gravity = isBottomAddressBar ? Gravity.BOTTOM : Gravity.TOP;
-            sLp.bottomMargin = isBottomAddressBar ? dp(122) : 0;
+            sLp.bottomMargin = isBottomAddressBar ? dp(4) : 0;
             sLp.topMargin = isBottomAddressBar ? 0 : dp(4);
             layoutSuggestions.setLayoutParams(sLp);
         }
         if (updateBubbleContainer != null && updateBubbleContainer.getLayoutParams() instanceof FrameLayout.LayoutParams) {
             FrameLayout.LayoutParams uLp = (FrameLayout.LayoutParams) updateBubbleContainer.getLayoutParams();
-            uLp.bottomMargin = dp(isBottomAddressBar ? 120 : 66);
+            uLp.bottomMargin = dp(isBottomAddressBar ? 118 : 64);
             updateBubbleContainer.setLayoutParams(uLp);
         }
         if (miniMusicBarContainer != null && miniMusicBarContainer.getLayoutParams() instanceof FrameLayout.LayoutParams) {
             FrameLayout.LayoutParams mLp = (FrameLayout.LayoutParams) miniMusicBarContainer.getLayoutParams();
-            mLp.bottomMargin = dp(isBottomAddressBar ? 120 : 64);
+            mLp.bottomMargin = dp(isBottomAddressBar ? 118 : 62);
             miniMusicBarContainer.setLayoutParams(mLp);
         }
     }
@@ -4721,7 +4724,7 @@ public class MainActivity extends AppCompatActivity {
 
             html.append("<!DOCTYPE html><html><head><meta name='viewport' content='width=device-width, initial-scale=1.0'>")
                 .append("<style>*{box-sizing:border-box;-webkit-tap-highlight-color:transparent;}")
-                .append("body{margin:0;min-height:100vh;padding:18px 18px 80px;font-family:-apple-system,'SF Pro Display',Roboto,sans-serif;background:").append(bgCss).append(";color:").append(text).append(";text-align:left;}")
+                .append("body{margin:0;min-height:100vh;padding:20px 18px 26px;font-family:-apple-system,'SF Pro Display',Roboto,sans-serif;background:").append(bgCss).append(";color:").append(text).append(";text-align:left;}")
                 .append(".wrap{max-width:480px;margin:0 auto;}")
                 .append(".sf-top{display:flex;justify-content:space-between;align-items:flex-end;margin:2px 0 18px;}")
                 .append(".sf-title{font-size:29px;font-weight:700;letter-spacing:-0.6px;line-height:1.1;}")
@@ -4804,7 +4807,7 @@ public class MainActivity extends AppCompatActivity {
             // =================================================================
             html.append("<!DOCTYPE html><html><head><meta name='viewport' content='width=device-width, initial-scale=1.0'>")
                 .append("<style>*{box-sizing:border-box;-webkit-tap-highlight-color:transparent;}")
-                .append("body{margin:0;min-height:100vh;padding:22px 14px 78px;font-family:-apple-system,Roboto,sans-serif;background:").append(bgCss).append(";color:").append(text).append(";text-align:center;}")
+                .append("body{margin:0;min-height:100vh;padding:24px 14px 28px;font-family:-apple-system,Roboto,sans-serif;background:").append(bgCss).append(";color:").append(text).append(";text-align:center;}")
                 .append(".logo{font-size:28px;font-weight:800;letter-spacing:4.5px;background:linear-gradient(135deg,").append(accent).append(",").append(accent2).append(");-webkit-background-clip:text;-webkit-text-fill-color:transparent;margin-top:6px;}")
                 .append(".tag{font-size:11.5px;color:").append(sub).append(";margin:6px 0 22px;letter-spacing:0.35px;}")
                 .append(".glass{background:").append(glass).append(";border:1px solid ").append(border).append(";box-shadow:0 4px 18px rgba(0,0,0,0.16);}")
@@ -5101,12 +5104,12 @@ public class MainActivity extends AppCompatActivity {
         LinearLayout catCard = createGlassCard();
         catCard.addView(makeSectionLabel("SAVED FILES (DOWNLOADS/NOVA BROWSER)"));
 
-        String[] catNames = {"All", "APKs", "Videos", "Images", "Docs", "ZIPs"};
+        String[] catNames = {"All", "APKs", "Videos", "Audio", "Images", "PDFs"};
         String[][] catExts = {
-            {}, {".apk"}, {".mp4", ".mkv", ".webm", ".avi"},
+            {}, {".apk"}, {".mp4", ".mkv", ".webm", ".mov"},
+            {".mp3", ".m4a", ".wav", ".ogg", ".flac"},
             {".jpg", ".jpeg", ".png", ".webp", ".gif", ".svg"},
-            {".pdf", ".doc", ".docx", ".txt", ".xlsx"},
-            {".zip", ".rar", ".7z", ".tar", ".gz"}
+            {".pdf", ".doc", ".docx", ".txt", ".zip"}
         };
 
         for (int row = 0; row < 2; row++) {
@@ -5138,6 +5141,7 @@ public class MainActivity extends AppCompatActivity {
 
         final Map<DownloadService.TurboDownloadTask, QueueCardRefs> renderedRefs = new HashMap<>();
 
+        final Runnable[] syncQueueUIRef = new Runnable[1];
         Runnable syncQueueUI = () -> {
             updateDownloadDockBadge();
             StudioPalette p = getPalette();
@@ -5178,7 +5182,7 @@ public class MainActivity extends AppCompatActivity {
 
                         ProgressBar pb = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
                         pb.setMax(100);
-                        pb.setProgressTintList(ColorStateList.valueOf(Color.parseColor(p.accentHex)));
+                        pb.setProgressTintList(ColorStateList.valueOf(Color.parseColor(getEffectiveAccentHex(p))));
                         LinearLayout.LayoutParams pbLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(6));
                         pbLp.setMargins(0, dp(7), 0, dp(5));
                         card.addView(pb, pbLp);
@@ -5198,21 +5202,27 @@ public class MainActivity extends AppCompatActivity {
                                     Color.parseColor("#44FBBF24"), Color.parseColor(p.statusWarnHex));
                             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34));
                             lp.setMargins(0, 0, dp(8), 0);
-                            btnPause.setOnClickListener(v -> task.status = DownloadService.TurboDownloadTask.STATUS_PAUSED);
+                            btnPause.setOnClickListener(v -> {
+                                DownloadService.pauseDownload(task);
+                                if (syncQueueUIRef[0] != null) syncQueueUIRef[0].run();
+                            });
                             ctrlRow.addView(btnPause, lp);
                         } else if (task.status == DownloadService.TurboDownloadTask.STATUS_PAUSED || task.status == DownloadService.TurboDownloadTask.STATUS_FAILED) {
                             Button btnResume = createPrimaryButton("Resume", IC_PLAY);
                             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34));
                             lp.setMargins(0, 0, dp(8), 0);
-                            btnResume.setOnClickListener(v -> DownloadService.resumeDownload(this, task));
+                            btnResume.setOnClickListener(v -> {
+                                DownloadService.resumeDownload(this, task);
+                                if (syncQueueUIRef[0] != null) syncQueueUIRef[0].run();
+                            });
                             ctrlRow.addView(btnResume, lp);
                         }
 
                         if (task.status != DownloadService.TurboDownloadTask.STATUS_COMPLETED && task.status != DownloadService.TurboDownloadTask.STATUS_CANCELLED) {
                             Button btnCancel = createDangerButton("Cancel", IC_CLOSE);
                             btnCancel.setOnClickListener(v -> {
-                                task.status = DownloadService.TurboDownloadTask.STATUS_CANCELLED;
-                                if (task.stagingFile != null && task.stagingFile.exists()) task.stagingFile.delete();
+                                DownloadService.cancelDownload(task);
+                                if (syncQueueUIRef[0] != null) syncQueueUIRef[0].run();
                             });
                             ctrlRow.addView(btnCancel, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34)));
                         }
@@ -5268,6 +5278,8 @@ public class MainActivity extends AppCompatActivity {
                 }
             }
         };
+
+        syncQueueUIRef[0] = syncQueueUI;
 
         btnDirectGo.setOnClickListener(v -> {
             String rawUrl = etDirectUrl.getText().toString().trim();
@@ -6407,29 +6419,48 @@ public class MainActivity extends AppCompatActivity {
         });
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            final int showTopPx = dp(16);
-            final int hideThresholdPx = dp(22);
-            final int revealThresholdPx = -dp(18);
+            final int showTopPx = dp(20);
+            final int minScrollBeforeHidePx = dp(120);
+            final int hideAccumPx = dp(96);
+            final int revealAccumPx = -dp(64);
             webView.setOnScrollChangeListener((v, scrollX, scrollY, oldScrollX, oldScrollY) -> {
                 if (isOnHomePage || !isAutoHideBars) {
-                    int keepDp = isOnHomePage ? 54 : 46;
-                    if (barsCurrentlyHidden) animateBarsToDp(keepDp);
+                    scrollAccumDy = 0;
+                    if (barsCurrentlyHidden) animateBarsToDp(isOnHomePage ? 54 : 46);
                     return;
                 }
                 int dy = scrollY - oldScrollY;
+                if (dy == 0) return;
+
                 long nowMs = System.currentTimeMillis();
                 if (scrollY <= showTopPx) {
+                    scrollAccumDy = 0;
                     if (barsCurrentlyHidden) {
                         lastBarToggleMs = nowMs;
                         animateBarsToDp(46);
                     }
                     return;
                 }
-                if (nowMs - lastBarToggleMs < 190L) return;
-                if (dy > hideThresholdPx && !barsCurrentlyHidden) {
+
+                // Reset accumulator whenever scroll direction flips
+                if ((dy > 0 && scrollAccumDy < 0) || (dy < 0 && scrollAccumDy > 0)) {
+                    scrollAccumDy = dy;
+                } else {
+                    scrollAccumDy += dy;
+                }
+
+                if (nowMs - lastBarToggleMs < 320L) return;
+
+                // Check distance from very bottom to prevent bottom-overscroll bounce from popping bars back!
+                int totalContentPx = Math.round(webView.getContentHeight() * webView.getScale());
+                boolean nearPageBottom = totalContentPx > 0 && (scrollY + webView.getHeight() >= totalContentPx - dp(90));
+
+                if (scrollAccumDy >= hideAccumPx && scrollY > minScrollBeforeHidePx && !nearPageBottom && !barsCurrentlyHidden) {
+                    scrollAccumDy = 0;
                     lastBarToggleMs = nowMs;
                     animateBarsToDp(0);
-                } else if (dy < revealThresholdPx && barsCurrentlyHidden) {
+                } else if (scrollAccumDy <= revealAccumPx && barsCurrentlyHidden) {
+                    scrollAccumDy = 0;
                     lastBarToggleMs = nowMs;
                     animateBarsToDp(46);
                 }
@@ -6468,6 +6499,7 @@ public class MainActivity extends AppCompatActivity {
                 boolean home = url == null || url.isEmpty() || "about:blank".equals(url) || url.startsWith("https://nova.browser");
                 tabHomeState.put(view, home);
                 if (view == getCurrentWebView()) {
+                    scrollAccumDy = 0;
                     hideSuggestions();
                     if (etUrl.hasFocus()) etUrl.clearFocus();
                     isOnHomePage = home;
@@ -6899,11 +6931,11 @@ public class MainActivity extends AppCompatActivity {
     // =========================================================================
 
     private static final String CURRENT_RELEASE_PATCH_NOTES =
-            "• Final Flagship Release — NOVA Browser v5.8 Sovereign Edition.\n"
-            + "• Zero-Reflow 120Hz Bar Engine: Rebuilt article scroll bar animations on pure GPU translationY/alpha layers with 190ms direction debounce — silky smooth, zero page jitter.\n"
-            + "• Soul Browser-Style PDF Studio: Built-in native PDF Reader (Pinch Zoom, Double-Tap Zoom, Night Invert, Page Scrubber, Jump to Page) + 3-Mode PDF Maker (Vector Webpage PDF, Instant Direct PDF, Multi-Image to PDF).\n"
-            + "• Built-In Music & Gesture Video Players: Floating minimizable Music Player (playlist, speed, loop, sleep timer) + Fullscreen Gesture Video Player (left-swipe brightness, right-swipe volume, double-tap ±10s, speed, screen lock).\n"
-            + "• Universal Compatibility + Grade A Security: Restored Android 7.0–16 support (minSdk 24), added automatic legacy HTTP socket fallback while keeping strict HTTPS Network Security Config & Grade A MobSF score.";
+            "• NOVA Browser v5.9 — Sovereign Polish (Critical Bug-Fix Release).\n"
+            + "• Zero-Overlap Bar Architecture Fixed: Top & Bottom bars now sit cleanly above and below webpages — zero text overlap, zero clipped bottom buttons, zero 60dp page jumps, and zero double-scrollbar flashes.\n"
+            + "• Smooth Anti-Jitter Article Auto-Hide: Replaced twitchy frame scroll triggers with a cumulative directional scroll accumulator (320ms cooldown + bottom overscroll guard) and 1-pass GPU slide animations.\n"
+            + "• True 4x Parallel Download Pause & Resume Fixed: Per-chunk resumable cursor tracking, instant socket abort on Pause, full CDN redirect handling, smooth EMA speedometer, and instant Pause/Resume/Cancel UI updates.\n"
+            + "• Includes Soul Browser-style PDF Studio (Maker + Reader), built-in Music & Gesture Video Players, Android 7–16 support, legacy HTTP socket fallback, and Grade A security.";
 
     /** Automatically deletes leftover OTA APK installer files right after an update finishes. */
     private void cleanupOldUpdateArtifactsAsync() {
