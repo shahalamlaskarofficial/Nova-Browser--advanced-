@@ -11,6 +11,7 @@ import android.content.ComponentCallbacks2;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.database.Cursor;
@@ -79,6 +80,7 @@ import androidx.activity.OnBackPressedCallback;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.content.FileProvider;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -94,10 +96,13 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.io.RandomAccessFile;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.LongBuffer;
+import java.nio.MappedByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
@@ -121,13 +126,15 @@ import java.util.regex.Pattern;
 
 public class MainActivity extends AppCompatActivity {
 
-    private static final String DEV_NAME = "Shah Alam Laskar";
-    private static final String DEV_EMAIL = "shahalamlaskar.official@gmail.com";
-    private static final String DEV_GITHUB = "https://github.com/shahalamlaskarofficial";
-    private static final String APP_VERSION = "5.1";
-    private static final int MAX_SYNCED_DOMAINS = 240000;
-    private static final int MAX_HOST_CACHE = 2048;
-    private static final int MAX_HISTORY_ITEMS = 150;
+    private static final String DEV_NAME = BrandConfig.DEV_NAME;
+    private static final String DEV_EMAIL = BrandConfig.DEV_EMAIL;
+    private static final String DEV_GITHUB = BrandConfig.GITHUB_PROFILE_URL;
+    private static final String APP_VERSION = "5.2";
+    private static final int MAX_SYNCED_DOMAINS = 550000; // Up to 5.5 Lakh domains (0 MB JVM Heap via mmap!)
+    private static final int MAX_HOST_CACHE = 320;        // Tight low-RAM cache
+    private static final int MAX_ICON_CACHE = 32;
+    private static final int MAX_HISTORY_ITEMS = 120;
+    private static final long HARD_RAM_CEILING_MB = 15L;
 
     private static final ExecutorService BG_EXECUTOR = Executors.newFixedThreadPool(3);
 
@@ -727,7 +734,7 @@ public class MainActivity extends AppCompatActivity {
         Drawable cached = iconCache.get(key);
         if (cached != null) return cached;
         Drawable d = new VectorIconDrawable(type, color, dp(sizeDp), badge);
-        if (iconCache.size() < 96) iconCache.put(key, d);
+        if (iconCache.size() < MAX_ICON_CACHE) iconCache.put(key, d);
         return d;
     }
 
@@ -821,7 +828,7 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    private FrameLayout webContainer, fullscreenVideoContainer, tabSwitcherOverlay;
+    private FrameLayout webContainer, fullscreenVideoContainer, tabSwitcherOverlay, updateBubbleContainer;
     private final AtomicInteger suggestSeq = new AtomicInteger(0);
     private EditText etUrl, etFind;
     private ProgressBar progressBar;
@@ -833,6 +840,8 @@ public class MainActivity extends AppCompatActivity {
     private final List<WebView> tabs = new ArrayList<>();
     private final Map<WebView, Bitmap> tabThumbnails = new HashMap<>();
     private final Map<WebView, Boolean> tabHomeState = new HashMap<>();
+    private final Map<WebView, String> hibernatedTabUrls = new HashMap<>();
+    private final Map<WebView, String> hibernatedTabTitles = new HashMap<>();
     private final List<String> closedTabs = new ArrayList<>();
     private int currentTabIndex = 0;
 
@@ -871,10 +880,23 @@ public class MainActivity extends AppCompatActivity {
     private Set<String> allowlistDomains = new HashSet<>();
     private Set<String> customBlockedDomains = new HashSet<>();
 
-    // Binary-Cached 64-bit Hash Engine + Lock-Free Host Verdict Cache
-    private volatile long[] adHostHashes = new long[0];
+    // Off-Heap Memory-Mapped 64-bit Hash Engine (0 MB JVM Heap for up to 5.5 Lakh rules!)
+    private volatile MappedByteBuffer mappedAdBuffer = null;
+    private volatile int mappedAdCount = 0;
+    private volatile long[] coreAdHashes = new long[0];
     private volatile long[] trackerHostHashes = new long[0];
-    private final ConcurrentHashMap<String, Integer> hostVerdictCache = new ConcurrentHashMap<>(512);
+    private final ConcurrentHashMap<String, Integer> hostVerdictCache = new ConcurrentHashMap<>(128);
+
+    // Strict 15 MB Hard RAM Governor Telemetry
+    private volatile int ramAutoTrimsCount = 0;
+    private volatile int ramHibernationsCount = 0;
+    private volatile int ramEvictionsCount = 0;
+    private long lastHardGcTimeMs = 0L;
+
+    // Direct In-App OTA Updater State
+    private volatile boolean otaDownloadCancelled = false;
+    private volatile boolean isOtaDownloading = false;
+    private File pendingInstallApkFile = null;
     private volatile String cachedWallpaperB64 = null;
     private volatile boolean wallpaperLoaded = false;
 
@@ -893,15 +915,16 @@ public class MainActivity extends AppCompatActivity {
     private ActivityResultLauncher<String> wallpaperPickerLauncher;
     private ActivityResultLauncher<Intent> fileChooserLauncher;
 
-    // Live 1.5s RAM Sync Ticker (only active on Homepage while resumed so Home + Settings match)
+    // Active 2s Hard 15 MB RAM Governor & Live Homepage Sync Ticker
     private final Runnable homeLiveSyncTicker = new Runnable() {
         @Override
         public void run() {
             if (!isActivityResumed) return;
+            enforceStrict15MbBudget(false);
             if (isOnHomePage) {
                 pushLiveStatsToHomeAndShield();
             }
-            uiHandler.postDelayed(this, 1500);
+            uiHandler.postDelayed(this, 2000);
         }
     };
 
@@ -1023,14 +1046,14 @@ public class MainActivity extends AppCompatActivity {
         "igshid", "igsh", "si", "ref_src", "ref_url", "_hsenc", "_hsmi", "spm"
     ));
 
-    // High-Coverage Blocklists (180k-240k unique domains combined)
+    // Mega Off-Heap Blocklists (3.5 Lakh to 5.5 Lakh unique ad/tracker/malware domains, 0 MB JVM Heap!)
     private static final String[] FILTER_LIST_URLS = {
-        "https://pgl.yoyo.org/adservers/serverlist.php?hostformat=nohtml&showintro=0&mimetype=plaintext",
-        "https://adaway.org/hosts.txt",
-        "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/domains/light.txt",
+        "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/pro-onlydomains.txt",
+        "https://big.oisd.nl/domainswild2",
+        "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/ultimate-onlydomains.txt",
         "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts",
-        "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/domains/pro.mini.txt",
-        "https://small.oisd.nl/domainswild2"
+        "https://adaway.org/hosts.txt",
+        "https://pgl.yoyo.org/adservers/serverlist.php?hostformat=nohtml&showintro=0&mimetype=plaintext"
     };
 
     @Override
@@ -1096,6 +1119,7 @@ public class MainActivity extends AppCompatActivity {
         webContainer = findViewById(R.id.webContainer);
         fullscreenVideoContainer = findViewById(R.id.fullscreenVideoContainer);
         tabSwitcherOverlay = findViewById(R.id.tabSwitcherOverlay);
+        updateBubbleContainer = findViewById(R.id.updateBubbleContainer);
         etUrl = findViewById(R.id.etUrl);
         etFind = findViewById(R.id.etFind);
         progressBar = findViewById(R.id.progressBar);
@@ -1125,6 +1149,7 @@ public class MainActivity extends AppCompatActivity {
         uiHandler.post(() -> {
             preloadWallpaperAsync();
             loadBinaryAndSyncFilterLists(false);
+            uiHandler.postDelayed(() -> checkForAppUpdate(false), 2200);
             if (Build.VERSION.SDK_INT >= 33) {
                 if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
                     requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 101);
@@ -1286,7 +1311,8 @@ public class MainActivity extends AppCompatActivity {
             JSONArray arr = new JSONArray();
             for (WebView wv : tabs) {
                 boolean home = Boolean.TRUE.equals(tabHomeState.get(wv));
-                String u = home ? "nova://home" : wv.getUrl();
+                String hib = hibernatedTabUrls.get(wv);
+                String u = (hib != null) ? hib : (home ? "nova://home" : wv.getUrl());
                 if (u == null || u.isEmpty() || "about:blank".equals(u) || u.startsWith("https://nova.browser")) {
                     u = "nova://home";
                 }
@@ -1494,7 +1520,8 @@ public class MainActivity extends AppCompatActivity {
     // =========================================================================
 
     private int getTotalActiveRulesCount() {
-        return adHostHashes.length + trackerHostHashes.length;
+        int adCnt = (mappedAdCount > 0) ? mappedAdCount : coreAdHashes.length;
+        return adCnt + trackerHostHashes.length + customBlockedDomains.size();
     }
 
     private void pushLiveStatsToHomeAndShield() {
@@ -1840,7 +1867,7 @@ public class MainActivity extends AppCompatActivity {
         WebView wv = getCurrentWebView();
 
         LinearLayout outer = createModalOuterContainer();
-        outer.addView(createModalHeader("NOVA Browser  v" + APP_VERSION, IC_BOLT, dialog::dismiss));
+        outer.addView(createModalHeader(BrandConfig.APP_NAME + "  v" + APP_VERSION, IC_BOLT, dialog::dismiss));
 
         ScrollView sc = new ScrollView(this);
         sc.setVerticalScrollBarEnabled(false);
@@ -1920,7 +1947,16 @@ public class MainActivity extends AppCompatActivity {
             });
         outer.addView(card);
 
-        Button btnDefault = createPrimaryButton("Set NOVA as Default Browser", IC_GLOBE);
+        Button btnCheckUpd = createSecondaryButton("Check for App Updates (Direct OTA)", IC_DOWNLOAD);
+        LinearLayout.LayoutParams updLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(40));
+        updLp.setMargins(0, 0, 0, dp(8));
+        btnCheckUpd.setOnClickListener(v -> {
+            dialog.dismiss();
+            checkForAppUpdate(true);
+        });
+        outer.addView(btnCheckUpd, updLp);
+
+        Button btnDefault = createPrimaryButton("Set " + BrandConfig.SHORT_NAME + " as Default Browser", IC_GLOBE);
         LinearLayout.LayoutParams defLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(40));
         defLp.setMargins(0, 0, 0, dp(8));
         btnDefault.setOnClickListener(v -> {
@@ -2064,7 +2100,7 @@ public class MainActivity extends AppCompatActivity {
         hdr.addView(ivShield, ivLp);
 
         TextView tvModalTitle = new TextView(this);
-        tvModalTitle.setText("NOVA Shield v6  •  " + getShieldModeShortLabel());
+        tvModalTitle.setText(BrandConfig.SHIELD_NAME + " v7  •  " + getShieldModeShortLabel());
         tvModalTitle.setTextColor(pal.textPrimary);
         tvModalTitle.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
         tvModalTitle.setTextSize(16.5f);
@@ -2190,7 +2226,7 @@ public class MainActivity extends AppCompatActivity {
         modCard.addView(row2, r2Lp);
 
         TextView tvSources = new TextView(this);
-        tvSources.setText("Lists: StevenBlack, OISD Small, HaGeZi Light & Pro, AdAway, Peter Lowe  •  Custom: " + customBlockedDomains.size());
+        tvSources.setText("Lists: HaGeZi Pro & Ultimate, OISD Big, StevenBlack, AdAway, Peter Lowe (Off-Heap mmap)  •  Custom: " + customBlockedDomains.size());
         tvSources.setTextColor(pal.textMuted);
         tvSources.setTextSize(11f);
         tvSources.setPadding(dp(2), dp(2), dp(2), 0);
@@ -2200,7 +2236,7 @@ public class MainActivity extends AppCompatActivity {
         // Helper to update every Shield UI control smoothly IN-PLACE
         final Runnable[] syncShieldUiRef = new Runnable[1];
         syncShieldUiRef[0] = () -> {
-            tvModalTitle.setText("NOVA Shield v6  •  " + getShieldModeShortLabel());
+            tvModalTitle.setText(BrandConfig.SHIELD_NAME + " v7  •  " + getShieldModeShortLabel());
             tvStatus.setText(isAdBlockEnabled
                     ? "ACTIVE  •  " + String.format(Locale.US, "%,d", getTotalActiveRulesCount()) + " Filter Rules"
                     : "PAUSED  •  Filtering Disabled");
@@ -3386,14 +3422,14 @@ public class MainActivity extends AppCompatActivity {
             try (InputStream in = getContentResolver().openInputStream(uri)) {
                 raw = BitmapFactory.decodeStream(in);
                 if (raw == null) return;
-                int maxDim = 720;
+                int maxDim = 520;
                 float scale = Math.min(1f, (float) maxDim / Math.max(raw.getWidth(), raw.getHeight()));
                 scaled = Bitmap.createScaledBitmap(raw,
                         Math.max(1, Math.round(raw.getWidth() * scale)),
                         Math.max(1, Math.round(raw.getHeight() * scale)),
                         true);
                 ByteArrayOutputStream baos = new ByteArrayOutputStream();
-                scaled.compress(Bitmap.CompressFormat.JPEG, 72, baos);
+                scaled.compress(Bitmap.CompressFormat.JPEG, 60, baos);
                 String b64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP);
                 cachedWallpaperB64 = b64;
                 wallpaperLoaded = true;
@@ -3474,8 +3510,8 @@ public class MainActivity extends AppCompatActivity {
             .append(".quick-row{display:flex;gap:10px;max-width:480px;margin:0 auto;}")
             .append(".qbtn{flex:1;padding:12px 10px;border-radius:16px;color:").append(text).append(";font-size:12.5px;font-weight:500;border:none;display:flex;align-items:center;justify-content:center;gap:8px;}")
             .append("</style></head><body>")
-            .append("<div class='logo'>NOVA BROWSER</div>")
-            .append("<div class='tag'>Shield v6 &bull; <span id='nova-tag-rules'>").append(formattedRules).append("</span> Filter Rules &bull; 4x Turbo Engine</div>")
+            .append("<div class='logo'>").append(BrandConfig.HOME_WORDMARK).append("</div>")
+            .append("<div class='tag'>Shield v7 &bull; <span id='nova-tag-rules'>").append(formattedRules).append("</span> Filter Rules &bull; 4x Turbo Engine</div>")
             .append("<form class='search-box glass' onsubmit=\"var q=document.getElementById('q').value.trim();if(q){window.location.href='").append(searchEngineUrl).append("'+encodeURIComponent(q);}return false;\">")
             .append("<input id='q' type='text' placeholder='Search with ").append(searchEngineName).append(" or enter URL...'/>")
             .append("<button type='submit'>GO</button></form>")
@@ -4031,7 +4067,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     // =========================================================================
-    // BINARY-CACHED 64-BIT HASH ADBLOCK ENGINE (LIVE SYNC + AUTO DOM REFRESH)
+    // OFF-HEAP MEMORY-MAPPED 64-BIT HASH ENGINE (5.5 LAKH RULES • 0 MB JVM HEAP)
     // =========================================================================
 
     private static long fnv1a64Range(String s, int start, int end) {
@@ -4079,13 +4115,75 @@ public class MainActivity extends AppCompatActivity {
         return Arrays.copyOf(arr, unique);
     }
 
+    // Zero-Heap Iterative Heapsort directly inside Off-Heap Direct LongBuffer (O(N log N), 0 bytes JVM Heap)
+    private static void heapSortOffHeap(LongBuffer lb, int n) {
+        for (int i = (n >>> 1) - 1; i >= 0; i--) {
+            siftDownOffHeap(lb, i, n);
+        }
+        for (int end = n - 1; end > 0; end--) {
+            long top = lb.get(0);
+            lb.put(0, lb.get(end));
+            lb.put(end, top);
+            siftDownOffHeap(lb, 0, end);
+        }
+    }
+
+    private static void siftDownOffHeap(LongBuffer lb, int root, int end) {
+        long val = lb.get(root);
+        int half = end >>> 1;
+        while (root < half) {
+            int child = (root << 1) + 1;
+            long cVal = lb.get(child);
+            int right = child + 1;
+            if (right < end) {
+                long rVal = lb.get(right);
+                if (rVal > cVal) {
+                    child = right;
+                    cVal = rVal;
+                }
+            }
+            if (val >= cVal) break;
+            lb.put(root, cVal);
+            root = child;
+        }
+        lb.put(root, val);
+    }
+
+    private static int compactSortedOffHeap(LongBuffer lb, int n) {
+        if (n <= 0) return 0;
+        int unique = 1;
+        long prev = lb.get(0);
+        for (int i = 1; i < n; i++) {
+            long cur = lb.get(i);
+            if (cur != prev) {
+                lb.put(unique++, cur);
+                prev = cur;
+            }
+        }
+        return unique;
+    }
+
+    // Thread-safe lock-free binary search over Off-Heap MappedByteBuffer (absolute getLong)
+    private static boolean binarySearchMapped(MappedByteBuffer buf, int count, long key) {
+        int lo = 0;
+        int hi = count - 1;
+        while (lo <= hi) {
+            int mid = (lo + hi) >>> 1;
+            long midVal = buf.getLong(mid << 3);
+            if (midVal < key) lo = mid + 1;
+            else if (midVal > key) hi = mid - 1;
+            else return true;
+        }
+        return false;
+    }
+
     private void initCoreHashes() {
         long[] ads = new long[CORE_AD_DOMAINS.length];
         for (int i = 0; i < CORE_AD_DOMAINS.length; i++) {
             String d = CORE_AD_DOMAINS[i];
             ads[i] = fnv1a64Range(d, 0, d.length());
         }
-        adHostHashes = sortAndCompact(ads, ads.length);
+        coreAdHashes = sortAndCompact(ads, ads.length);
 
         long[] trk = new long[CORE_TRACKER_DOMAINS.length];
         for (int i = 0; i < CORE_TRACKER_DOMAINS.length; i++) {
@@ -4095,20 +4193,16 @@ public class MainActivity extends AppCompatActivity {
         trackerHostHashes = sortAndCompact(trk, trk.length);
     }
 
-    private boolean loadHashesFromBinary(File binFile) {
-        try (FileInputStream fis = new FileInputStream(binFile);
-             FileChannel ch = fis.getChannel()) {
+    private boolean mapHashesFromBinary(File binFile) {
+        try (RandomAccessFile raf = new RandomAccessFile(binFile, "r");
+             FileChannel ch = raf.getChannel()) {
             long size = ch.size();
-            if (size <= 0 || (size & 7L) != 0L || size > 4L * 1024 * 1024) return false;
+            if (size <= 0 || (size & 7L) != 0L || size > 8L * 1024 * 1024) return false;
             int count = (int) (size >>> 3);
-            ByteBuffer bb = ByteBuffer.allocate((int) size).order(ByteOrder.LITTLE_ENDIAN);
-            while (bb.hasRemaining()) {
-                if (ch.read(bb) < 0) break;
-            }
-            bb.flip();
-            long[] arr = new long[count];
-            bb.asLongBuffer().get(arr);
-            adHostHashes = arr;
+            MappedByteBuffer mbb = ch.map(FileChannel.MapMode.READ_ONLY, 0, size);
+            mbb.order(ByteOrder.LITTLE_ENDIAN);
+            mappedAdBuffer = mbb;
+            mappedAdCount = count;
             hostVerdictCache.clear();
             return true;
         } catch (Exception e) {
@@ -4116,54 +4210,24 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    private void saveHashesToBinary(File binFile, long[] hashes) {
-        File tmp = new File(binFile.getParentFile(), binFile.getName() + ".tmp");
-        try (FileOutputStream fos = new FileOutputStream(tmp);
-             FileChannel ch = fos.getChannel()) {
-            ByteBuffer bb = ByteBuffer.allocate(hashes.length << 3).order(ByteOrder.LITTLE_ENDIAN);
-            bb.asLongBuffer().put(hashes);
-            while (bb.hasRemaining()) ch.write(bb);
-            if (binFile.exists()) binFile.delete();
-            tmp.renameTo(binFile);
-        } catch (Exception ignored) {
-            tmp.delete();
-        }
-    }
-
     private void loadBinaryAndSyncFilterLists(boolean forceRefresh) {
         if (isSyncingFilters && forceRefresh) return;
         BG_EXECUTOR.submit(() -> {
-            File binFile = new File(getFilesDir(), "nova_shield_v7.bin");
+            File binFile = new File(getFilesDir(), "nova_shield_v8.bin");
+            File oldV7 = new File(getFilesDir(), "nova_shield_v7.bin");
+            File oldTxt = new File(getFilesDir(), "nova_shield_v6_hosts.txt");
+            if (oldTxt.exists()) oldTxt.delete();
+
             boolean loadedBinary = false;
-            if (!forceRefresh && binFile.exists() && binFile.length() > 8000) {
-                loadedBinary = loadHashesFromBinary(binFile);
+            if (!forceRefresh && binFile.exists() && binFile.length() > 16000) {
+                loadedBinary = mapHashesFromBinary(binFile);
                 if (loadedBinary) {
                     pushLiveStatsToHomeAndShield();
                 }
-            }
-
-            if (!forceRefresh && !loadedBinary) {
-                File oldTxt = new File(getFilesDir(), "nova_shield_v6_hosts.txt");
-                if (oldTxt.exists() && oldTxt.length() > 10000) {
-                    long[] buf = new long[MAX_SYNCED_DOMAINS + CORE_AD_DOMAINS.length];
-                    int count = 0;
-                    for (String core : CORE_AD_DOMAINS) buf[count++] = fnv1a64Range(core, 0, core.length());
-                    try (BufferedReader br = new BufferedReader(new FileReader(oldTxt), 16384)) {
-                        String line;
-                        while ((line = br.readLine()) != null && count < buf.length) {
-                            if (!line.isEmpty()) buf[count++] = fnv1a64Range(line, 0, line.length());
-                        }
-                    } catch (Exception ignored) {}
-                    if (count > 5000) {
-                        long[] compact = sortAndCompact(buf, count);
-                        adHostHashes = compact;
-                        hostVerdictCache.clear();
-                        saveHashesToBinary(binFile, compact);
-                        oldTxt.delete();
-                        loadedBinary = true;
-                        pushLiveStatsToHomeAndShield();
-                    }
-                }
+            } else if (!forceRefresh && oldV7.exists() && oldV7.length() > 8000) {
+                // Instantly map legacy v7 index while upgrading to 5.5L v8 mega index in background
+                mapHashesFromBinary(oldV7);
+                pushLiveStatsToHomeAndShield();
             }
 
             long ageMs = System.currentTimeMillis() - binFile.lastModified();
@@ -4171,26 +4235,31 @@ public class MainActivity extends AppCompatActivity {
                 isSyncingFilters = true;
                 pushLiveStatsToHomeAndShield();
                 try {
-                    long[] buf = new long[MAX_SYNCED_DOMAINS + CORE_AD_DOMAINS.length];
+                    int maxCap = MAX_SYNCED_DOMAINS + CORE_AD_DOMAINS.length;
+                    // Direct Off-Heap ByteBuffer: 0 bytes allocated on Java JVM Heap!
+                    ByteBuffer directBuf = ByteBuffer.allocateDirect(maxCap << 3).order(ByteOrder.LITTLE_ENDIAN);
+                    LongBuffer lb = directBuf.asLongBuffer();
                     int count = 0;
-                    for (String core : CORE_AD_DOMAINS) buf[count++] = fnv1a64Range(core, 0, core.length());
+                    for (String core : CORE_AD_DOMAINS) {
+                        lb.put(count++, fnv1a64Range(core, 0, core.length()));
+                    }
 
                     int listsSucceeded = 0;
                     for (String listUrl : FILTER_LIST_URLS) {
-                        if (count >= buf.length) break;
+                        if (count >= maxCap) break;
                         HttpURLConnection conn = null;
                         try {
                             conn = (HttpURLConnection) new URL(listUrl).openConnection();
                             conn.setConnectTimeout(10000);
-                            conn.setReadTimeout(15000);
+                            conn.setReadTimeout(20000);
                             conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0.0.0 Mobile Safari/537.36");
                             if (conn.getResponseCode() >= 200 && conn.getResponseCode() < 300) {
                                 try (BufferedReader reader = new BufferedReader(new InputStreamReader(conn.getInputStream()), 16384)) {
                                     String line;
-                                    while ((line = reader.readLine()) != null && count < buf.length) {
-                                        String host = parseBlocklistDomain(line);
+                                    while ((line = reader.readLine()) != null && count < maxCap) {
+                                        String host = parseBlocklistDomainFast(line);
                                         if (host != null && !SAFE_MAIN_DOMAINS.contains(host)) {
-                                            buf[count++] = fnv1a64Range(host, 0, host.length());
+                                            lb.put(count++, fnv1a64Range(host, 0, host.length()));
                                         }
                                     }
                                 }
@@ -4203,17 +4272,28 @@ public class MainActivity extends AppCompatActivity {
                     }
 
                     if (count > 5000) {
-                        long[] compact = sortAndCompact(buf, count);
-                        adHostHashes = compact;
-                        hostVerdictCache.clear();
-                        saveHashesToBinary(binFile, compact);
+                        heapSortOffHeap(lb, count);
+                        int unique = compactSortedOffHeap(lb, count);
+
+                        File tmp = new File(binFile.getParentFile(), "nova_shield_v8.tmp");
+                        directBuf.position(0);
+                        directBuf.limit(unique << 3);
+                        try (FileOutputStream fos = new FileOutputStream(tmp);
+                             FileChannel outCh = fos.getChannel()) {
+                            while (directBuf.hasRemaining()) outCh.write(directBuf);
+                        }
+                        if (binFile.exists()) binFile.delete();
+                        tmp.renameTo(binFile);
+                        if (oldV7.exists()) oldV7.delete();
+
+                        mapHashesFromBinary(binFile);
                         String syncStamp = new SimpleDateFormat("MMM dd, HH:mm", Locale.US).format(new Date());
                         prefs.edit().putString("shield_last_sync", syncStamp).apply();
 
                         int total = getTotalActiveRulesCount();
                         final int okLists = listsSucceeded;
                         uiHandler.post(() -> Toast.makeText(MainActivity.this,
-                                "Filter lists synced (" + okLists + " sources): "
+                                BrandConfig.SHIELD_NAME + " synced (" + okLists + " lists): "
                                         + String.format(Locale.US, "%,d", total) + " active rules",
                                 Toast.LENGTH_SHORT).show());
                     } else if (forceRefresh) {
@@ -4221,35 +4301,71 @@ public class MainActivity extends AppCompatActivity {
                                 "Could not reach filter servers — check internet connection",
                                 Toast.LENGTH_SHORT).show());
                     }
+                } catch (OutOfMemoryError oom) {
+                    enforceStrict15MbBudget(true);
                 } finally {
                     isSyncingFilters = false;
+                    enforceStrict15MbBudget(false);
                     pushLiveStatsToHomeAndShield();
                 }
             }
         });
     }
 
-    private String parseBlocklistDomain(String rawLine) {
+    // Zero-regex fast parser supporting wildcard, plain domain, hosts (0.0.0.0), and Adblock (||domain^)
+    private String parseBlocklistDomainFast(String rawLine) {
         if (rawLine == null) return null;
-        String s = rawLine.trim().toLowerCase(Locale.US);
-        if (s.isEmpty() || s.startsWith("#") || s.startsWith("!")) return null;
-        int commentIdx = s.indexOf('#');
-        if (commentIdx != -1) s = s.substring(0, commentIdx).trim();
+        int start = 0;
+        int end = rawLine.length();
+        while (start < end && rawLine.charAt(start) <= ' ') start++;
+        while (end > start && rawLine.charAt(end - 1) <= ' ') end--;
+        if (start >= end) return null;
 
-        if (s.startsWith("0.0.0.0") || s.startsWith("127.0.0.1")) {
-            String[] parts = s.split("\\s+");
-            if (parts.length >= 2) s = parts[1];
-            else return null;
-        } else if (s.startsWith("||")) {
-            s = s.substring(2);
-            int caret = s.indexOf('^');
-            if (caret != -1) s = s.substring(0, caret);
+        char first = rawLine.charAt(start);
+        if (first == '#' || first == '!' || first == '[' || first == '@') return null;
+
+        // Strip inline # comment
+        int hashIdx = rawLine.indexOf('#', start);
+        if (hashIdx != -1 && hashIdx < end) {
+            end = hashIdx;
+            while (end > start && rawLine.charAt(end - 1) <= ' ') end--;
+            if (start >= end) return null;
         }
 
-        if (s.equals("localhost") || s.equals("0.0.0.0") || s.equals("127.0.0.1") || !s.contains(".") || s.contains("/")) {
+        // Handle hosts format: "0.0.0.0 domain" or "127.0.0.1 domain"
+        if (rawLine.regionMatches(start, "0.0.0.0", 0, 7) || rawLine.regionMatches(start, "127.0.0.1", 0, 9)) {
+            int sp = start;
+            while (sp < end && rawLine.charAt(sp) > ' ') sp++;
+            while (sp < end && rawLine.charAt(sp) <= ' ') sp++;
+            if (sp >= end) return null;
+            start = sp;
+            int tail = start;
+            while (tail < end && rawLine.charAt(tail) > ' ') tail++;
+            end = tail;
+        } else if (end - start > 2 && rawLine.charAt(start) == '|' && rawLine.charAt(start + 1) == '|') {
+            start += 2;
+            int caret = rawLine.indexOf('^', start);
+            if (caret != -1 && caret < end) end = caret;
+            int dollar = rawLine.indexOf('$', start);
+            if (dollar != -1 && dollar < end) end = dollar;
+        } else if (end - start > 2 && rawLine.charAt(start) == '*' && rawLine.charAt(start + 1) == '.') {
+            start += 2;
+        }
+
+        if (end - start < 4) return null;
+        boolean hasDot = false;
+        for (int i = start; i < end; i++) {
+            char c = rawLine.charAt(i);
+            if (c == '.') hasDot = true;
+            else if (c == '/' || c == ':' || c == '*' || c <= ' ') return null;
+        }
+        if (!hasDot) return null;
+
+        String dom = rawLine.substring(start, end).toLowerCase(Locale.US);
+        if ("localhost".equals(dom) || "0.0.0.0".equals(dom) || "127.0.0.1".equals(dom) || "localhost.localdomain".equals(dom)) {
             return null;
         }
-        return s;
+        return dom;
     }
 
     private int classifyBlockedRequest(String host, String fullUrl) {
@@ -4296,7 +4412,9 @@ public class MainActivity extends AppCompatActivity {
         if (SAFE_MAIN_DOMAINS.contains(cleanHost)) return 0;
 
         long[] trkArr = trackerHostHashes;
-        long[] adArr = adHostHashes;
+        MappedByteBuffer mbb = mappedAdBuffer;
+        int mCnt = mappedAdCount;
+        long[] fallbackAds = coreAdHashes;
         int len = cleanHost.length();
         int start = 0;
         while (start < len) {
@@ -4304,7 +4422,11 @@ public class MainActivity extends AppCompatActivity {
             if (dot == -1) break;
             long h = fnv1a64Range(cleanHost, start, len);
             if (Arrays.binarySearch(trkArr, h) >= 0) return 2;
-            if (Arrays.binarySearch(adArr, h) >= 0) return 1;
+            if (mbb != null && mCnt > 0) {
+                if (binarySearchMapped(mbb, mCnt, h)) return 1;
+            } else {
+                if (Arrays.binarySearch(fallbackAds, h) >= 0) return 1;
+            }
             start = dot + 1;
         }
 
@@ -4454,18 +4576,21 @@ public class MainActivity extends AppCompatActivity {
 
     private boolean isTabHome(WebView wv) {
         if (wv == null) return true;
+        if (hibernatedTabUrls.containsKey(wv)) return false;
         if (Boolean.TRUE.equals(tabHomeState.get(wv))) return true;
         String u = wv.getUrl();
         return u == null || u.isEmpty() || "about:blank".equals(u) || u.startsWith("https://nova.browser");
     }
 
     private String getCleanTabTitle(WebView wv) {
-        if (isTabHome(wv)) return "NOVA Home";
+        String hibTitle = hibernatedTabTitles.get(wv);
+        if (hibTitle != null && !hibTitle.isEmpty()) return hibTitle;
+        if (isTabHome(wv)) return BrandConfig.SHORT_NAME + " Home";
         String t = wv.getTitle();
         if (t != null && !t.trim().isEmpty() && !"about:blank".equalsIgnoreCase(t.trim()) && !t.startsWith("https://nova.browser")) {
             return t.trim();
         }
-        String u = wv.getUrl();
+        String u = hibernatedTabUrls.containsKey(wv) ? hibernatedTabUrls.get(wv) : wv.getUrl();
         if (u != null) {
             String host = Uri.parse(u).getHost();
             if (host != null && !host.isEmpty()) return host;
@@ -4474,9 +4599,14 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private String getCleanTabSubtitle(WebView wv) {
-        if (isTabHome(wv)) return "nova://home";
+        String hibUrl = hibernatedTabUrls.get(wv);
+        if (hibUrl != null && !hibUrl.isEmpty()) {
+            String host = Uri.parse(hibUrl).getHost();
+            return (host != null && !host.isEmpty()) ? host + " (Sleeping)" : "Sleeping Tab";
+        }
+        if (isTabHome(wv)) return BrandConfig.HOME_SCHEME;
         String u = wv.getUrl();
-        if (u == null || u.isEmpty() || "about:blank".equals(u)) return "nova://home";
+        if (u == null || u.isEmpty() || "about:blank".equals(u)) return BrandConfig.HOME_SCHEME;
         String host = Uri.parse(u).getHost();
         return (host != null && !host.isEmpty()) ? host : u;
     }
@@ -4501,8 +4631,21 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void createNewTab(String initialUrl, boolean switchImmediately) {
+        // Hard 15 MB Ceiling Guard before allocating a new WebView
+        if (getUsedRamMbLong() >= HARD_RAM_CEILING_MB - 1) {
+            enforceStrict15MbBudget(true);
+            // If still at ceiling with multiple tabs, evict oldest inactive tab so RAM cannot exceed 15 MB
+            if (getUsedRamMbLong() >= HARD_RAM_CEILING_MB - 1 && tabs.size() >= 2) {
+                for (int i = 0; i < tabs.size(); i++) {
+                    if (i != currentTabIndex) {
+                        evictTabToClosedList(i);
+                        break;
+                    }
+                }
+            }
+        }
         WebView cur = getCurrentWebView();
-        if (cur != null && switchImmediately) captureTabThumbnail(cur);
+        if (cur != null && switchImmediately && getUsedRamMbLong() < 12) captureTabThumbnail(cur);
 
         WebView webView = new WebView(this);
         webView.setLayoutParams(new FrameLayout.LayoutParams(
@@ -4553,6 +4696,14 @@ public class MainActivity extends AppCompatActivity {
         webContainer.addView(active);
         btnTabs.setText(String.valueOf(tabs.size()));
 
+        // Wake up hibernated tab seamlessly on tap
+        String wakeUrl = hibernatedTabUrls.remove(active);
+        hibernatedTabTitles.remove(active);
+        if (wakeUrl != null && !wakeUrl.isEmpty()) {
+            tabHomeState.put(active, false);
+            active.loadUrl(wakeUrl);
+        }
+
         isOnHomePage = isTabHome(active);
         if (isOnHomePage) {
             setUrlBarTextSilently("");
@@ -4572,7 +4723,9 @@ public class MainActivity extends AppCompatActivity {
         if (index < 0 || index >= tabs.size()) return;
         WebView removed = tabs.remove(index);
         boolean wasHome = isTabHome(removed);
-        String lastUrl = removed.getUrl();
+        String hibUrl = hibernatedTabUrls.remove(removed);
+        hibernatedTabTitles.remove(removed);
+        String lastUrl = (hibUrl != null) ? hibUrl : removed.getUrl();
         if (!wasHome && lastUrl != null && !lastUrl.startsWith("https://nova.browser") && !"about:blank".equals(lastUrl)) {
             closedTabs.add(0, lastUrl);
         }
@@ -4827,6 +4980,7 @@ public class MainActivity extends AppCompatActivity {
                 if (!isIncognito && !home) {
                     saveToHistoryAsync(view.getTitle(), url);
                 }
+                enforceStrict15MbBudget(false);
             }
 
             @Override
@@ -4986,18 +5140,25 @@ public class MainActivity extends AppCompatActivity {
             wv.resumeTimers();
         }
         updateDownloadDockBadge();
+        enforceStrict15MbBudget(false);
         uiHandler.removeCallbacks(homeLiveSyncTicker);
         uiHandler.post(homeLiveSyncTicker);
+
+        // Auto-resume OTA APK install right after user enables "Allow from this source"
+        if (pendingInstallApkFile != null && pendingInstallApkFile.exists()) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || getPackageManager().canRequestPackageInstalls()) {
+                File apk = pendingInstallApkFile;
+                pendingInstallApkFile = null;
+                launchApkInstaller(apk);
+            }
+        }
     }
 
     @Override
     public void onTrimMemory(int level) {
         super.onTrimMemory(level);
         if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
-            hostVerdictCache.clear();
-            for (int i = 0; i < tabs.size(); i++) {
-                if (i != currentTabIndex) tabs.get(i).clearCache(false);
-            }
+            enforceStrict15MbBudget(true);
         }
     }
 
@@ -5011,6 +5172,535 @@ public class MainActivity extends AppCompatActivity {
     }
 
     // =========================================================================
+    // STRICT WORKING 15 MB HARD RAM GOVERNOR (3-STAGE REAL MEMORY ENFORCEMENT)
+    // =========================================================================
+
+    private void evictTabToClosedList(int index) {
+        if (index < 0 || index >= tabs.size() || index == currentTabIndex) return;
+        WebView removed = tabs.remove(index);
+        if (index < currentTabIndex) currentTabIndex--;
+
+        String hib = hibernatedTabUrls.remove(removed);
+        hibernatedTabTitles.remove(removed);
+        boolean wasHome = Boolean.TRUE.equals(tabHomeState.remove(removed));
+        String url = (hib != null) ? hib : removed.getUrl();
+        if (!wasHome && url != null && !url.startsWith("https://nova.browser") && !"about:blank".equals(url)) {
+            closedTabs.add(0, url);
+        }
+        Bitmap bmp = tabThumbnails.remove(removed);
+        if (bmp != null && !bmp.isRecycled()) bmp.recycle();
+
+        try {
+            removed.stopLoading();
+            removed.clearHistory();
+            removed.clearCache(false);
+            removed.removeAllViews();
+            removed.destroy();
+        } catch (Exception ignored) {}
+
+        ramEvictionsCount++;
+        btnTabs.setText(String.valueOf(tabs.size()));
+    }
+
+    private void hibernateBackgroundTab(WebView tab) {
+        if (tab == null || hibernatedTabUrls.containsKey(tab)) return;
+        String u = tab.getUrl();
+        boolean home = Boolean.TRUE.equals(tabHomeState.get(tab))
+                || u == null || u.isEmpty() || "about:blank".equals(u) || u.startsWith("https://nova.browser");
+        if (!home) {
+            hibernatedTabUrls.put(tab, u);
+            String t = tab.getTitle();
+            if (t != null && !t.isEmpty()) hibernatedTabTitles.put(tab, t);
+            tab.stopLoading();
+            tab.clearCache(false);
+            tab.loadUrl("about:blank");
+            tab.onPause();
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                tab.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_WAIVED, true);
+            }
+            ramHibernationsCount++;
+        } else {
+            tab.clearCache(false);
+            tab.onPause();
+        }
+        Bitmap bmp = tabThumbnails.remove(tab);
+        if (bmp != null && !bmp.isRecycled()) bmp.recycle();
+    }
+
+    private void enforceStrict15MbBudget(boolean forceHard) {
+        long usedMb = getUsedRamMbLong();
+        if (!forceHard && usedMb < 11L) return;
+
+        // Stage 1 (>= 11 MB): Soft Trim — clear caches & background thumbnails
+        if (usedMb >= 11L || forceHard) {
+            if (hostVerdictCache.size() > 64) hostVerdictCache.clear();
+            if (iconCache.size() > 16) iconCache.clear();
+            for (int i = 0; i < tabs.size(); i++) {
+                if (i != currentTabIndex) {
+                    WebView bg = tabs.get(i);
+                    Bitmap bmp = tabThumbnails.remove(bg);
+                    if (bmp != null && !bmp.isRecycled()) bmp.recycle();
+                    bg.clearCache(false);
+                }
+            }
+            ramAutoTrimsCount++;
+        }
+
+        // Stage 2 (>= 13 MB): Active Tab Hibernation + Release Wallpaper from RAM when browsing
+        usedMb = getUsedRamMbLong();
+        if (usedMb >= 13L || forceHard) {
+            for (int i = 0; i < tabs.size(); i++) {
+                if (i != currentTabIndex) {
+                    hibernateBackgroundTab(tabs.get(i));
+                }
+            }
+            if (!isOnHomePage && cachedWallpaperB64 != null) {
+                cachedWallpaperB64 = null;
+                wallpaperLoaded = false;
+            }
+            long now = System.currentTimeMillis();
+            if (forceHard || now - lastHardGcTimeMs > 4000L) {
+                lastHardGcTimeMs = now;
+                Runtime.getRuntime().gc();
+            }
+        }
+
+        // Stage 3 (>= 14 MB / Hard 15 MB Lock): Emergency Eviction of inactive tabs + Active Cache Flush
+        usedMb = getUsedRamMbLong();
+        if (usedMb >= HARD_RAM_CEILING_MB - 1L || forceHard) {
+            hostVerdictCache.clear();
+            iconCache.clear();
+            for (int i = tabs.size() - 1; i >= 0; i--) {
+                if (i != currentTabIndex) {
+                    evictTabToClosedList(i);
+                }
+            }
+            WebView active = getCurrentWebView();
+            if (active != null) {
+                Bitmap activeBmp = tabThumbnails.remove(active);
+                if (activeBmp != null && !activeBmp.isRecycled()) activeBmp.recycle();
+                active.clearCache(false);
+            }
+            System.gc();
+            Runtime.getRuntime().runFinalization();
+            lastHardGcTimeMs = System.currentTimeMillis();
+        }
+    }
+
+    // =========================================================================
+    // DIRECT IN-APP OTA UPDATE CHECKER + FLOATING STUDIO POPUP BUBBLE
+    // =========================================================================
+
+    private int[] parseVersionTriplet(String raw) {
+        int[] out = new int[]{0, 0, 0};
+        if (raw == null || raw.isEmpty()) return out;
+        Matcher m = Pattern.compile("\d+").matcher(raw);
+        int idx = 0;
+        while (m.find() && idx < 3) {
+            try {
+                out[idx++] = Integer.parseInt(m.group());
+            } catch (Exception ignored) {}
+        }
+        return out;
+    }
+
+    private long getInstalledVersionCodeLong() {
+        try {
+            PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
+            return Build.VERSION.SDK_INT >= Build.VERSION_CODES.P ? pi.getLongVersionCode() : pi.versionCode;
+        } catch (Exception e) {
+            return 0L;
+        }
+    }
+
+    private boolean isRemoteReleaseNewer(String remoteTag) {
+        int[] remote = parseVersionTriplet(remoteTag);
+        int[] local = parseVersionTriplet(APP_VERSION);
+        long localCode = getInstalledVersionCodeLong();
+
+        if (remote[0] != local[0]) return remote[0] > local[0];
+        if (remote[1] != local[1]) return remote[1] > local[1];
+        if (remote[2] > 0 && localCode > 0) return remote[2] > localCode;
+        return false;
+    }
+
+    private void checkForAppUpdate(boolean manualTrigger) {
+        if (isOtaDownloading) {
+            if (manualTrigger) Toast.makeText(this, "Update download already in progress", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (manualTrigger) {
+            Toast.makeText(this, "Checking for updates...", Toast.LENGTH_SHORT).show();
+        }
+
+        BG_EXECUTOR.submit(() -> {
+            HttpURLConnection conn = null;
+            try {
+                conn = (HttpURLConnection) new URL(BrandConfig.RELEASES_API_URL).openConnection();
+                conn.setRequestMethod("GET");
+                conn.setConnectTimeout(8000);
+                conn.setReadTimeout(10000);
+                conn.setRequestProperty("Accept", "application/vnd.github+json");
+                conn.setRequestProperty("User-Agent", BrandConfig.SHORT_NAME + "-Updater/" + APP_VERSION);
+
+                int code = conn.getResponseCode();
+                if (code < 200 || code >= 300) {
+                    if (manualTrigger) {
+                        uiHandler.post(() -> Toast.makeText(this, "Could not check updates (HTTP " + code + ")", Toast.LENGTH_SHORT).show());
+                    }
+                    return;
+                }
+
+                StringBuilder sb = new StringBuilder();
+                try (BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream()))) {
+                    String line;
+                    while ((line = br.readLine()) != null) sb.append(line);
+                }
+
+                JSONObject rel = new JSONObject(sb.toString());
+                String tagName = rel.optString("tag_name", "");
+                String releaseName = rel.optString("name", tagName);
+                String notes = rel.optString("body", "").replace("", "").trim();
+                JSONArray assets = rel.optJSONArray("assets");
+
+                String apkUrl = null;
+                long apkSize = 0L;
+                if (assets != null) {
+                    for (int i = 0; i < assets.length(); i++) {
+                        JSONObject a = assets.getJSONObject(i);
+                        String aName = a.optString("name", "").toLowerCase(Locale.US);
+                        if (aName.endsWith(".apk")) {
+                            apkUrl = a.optString("browser_download_url", "");
+                            apkSize = a.optLong("size", 0L);
+                            break;
+                        }
+                    }
+                }
+
+                if (apkUrl == null || apkUrl.isEmpty() || !isRemoteReleaseNewer(tagName)) {
+                    if (manualTrigger) {
+                        uiHandler.post(() -> Toast.makeText(this,
+                                BrandConfig.APP_NAME + " v" + APP_VERSION + " is up to date",
+                                Toast.LENGTH_SHORT).show());
+                    }
+                    return;
+                }
+
+                String dismissedTag = prefs.getString("ota_dismissed_tag", "");
+                if (!manualTrigger && tagName.equals(dismissedTag)) {
+                    return;
+                }
+
+                final String fTag = tagName;
+                final String fTitle = releaseName.isEmpty() ? (BrandConfig.APP_NAME + " " + tagName) : releaseName;
+                final String fNotes = notes.isEmpty() ? "Performance improvements, bug fixes, and updated filter rules." : notes;
+                final String fApkUrl = apkUrl;
+                final long fSize = apkSize;
+
+                uiHandler.post(() -> showFloatingUpdateBubble(fTag, fTitle, fNotes, fApkUrl, fSize));
+            } catch (Exception e) {
+                if (manualTrigger) {
+                    uiHandler.post(() -> Toast.makeText(this, "Update check failed — check internet", Toast.LENGTH_SHORT).show());
+                }
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+        });
+    }
+
+    private void dismissUpdateBubble() {
+        if (updateBubbleContainer == null || updateBubbleContainer.getVisibility() != View.VISIBLE) return;
+        updateBubbleContainer.animate()
+                .alpha(0f)
+                .translationY(dp(26))
+                .setDuration(150)
+                .setInterpolator(new DecelerateInterpolator())
+                .withEndAction(() -> {
+                    updateBubbleContainer.setVisibility(View.GONE);
+                    updateBubbleContainer.removeAllViews();
+                })
+                .start();
+    }
+
+    private void showFloatingUpdateBubble(String tagName, String title, String notes, String apkUrl, long apkSize) {
+        if (updateBubbleContainer == null) return;
+        StudioPalette pal = getPalette();
+        updateBubbleContainer.removeAllViews();
+
+        // Sleek Floating Frosted Obsidian Studio Bubble
+        LinearLayout bubble = new LinearLayout(this);
+        bubble.setOrientation(LinearLayout.VERTICAL);
+        bubble.setPadding(dp(14), dp(12), dp(14), dp(12));
+        int bgTop = pal.isLight ? Color.parseColor("#FCFFFFFF") : Color.parseColor("#F7161920");
+        int bgBot = pal.isLight ? Color.parseColor("#FCF3F4F6") : Color.parseColor("#F70E1015");
+        bubble.setBackground(makeGlassDrawable(bgTop, bgBot, Color.parseColor("#5534D399"), 20, 1));
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            bubble.setElevation(dp(12));
+        }
+
+        // Row 1: Emerald Live Dot + UPDATE AVAILABLE + Version Pill + Size + Dismiss X
+        LinearLayout topRow = new LinearLayout(this);
+        topRow.setOrientation(LinearLayout.HORIZONTAL);
+        topRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        View dot = new View(this);
+        dot.setBackground(makeGlassDrawable(
+                Color.parseColor(pal.statusSuccessHex), Color.parseColor(pal.statusSuccessHex),
+                Color.TRANSPARENT, 5, 0));
+        LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(dp(8), dp(8));
+        dotLp.setMargins(0, 0, dp(7), 0);
+        topRow.addView(dot, dotLp);
+
+        TextView tvBadge = new TextView(this);
+        tvBadge.setText("UPDATE AVAILABLE");
+        tvBadge.setTextColor(Color.parseColor(pal.statusSuccessHex));
+        tvBadge.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        tvBadge.setTextSize(10f);
+        tvBadge.setLetterSpacing(0.08f);
+        topRow.addView(tvBadge);
+
+        TextView tvTag = new TextView(this);
+        String sizePart = apkSize > 0 ? ("  •  " + DownloadService.formatBytes(apkSize)) : "";
+        tvTag.setText(tagName + sizePart);
+        tvTag.setTextColor(pal.textSecondary);
+        tvTag.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        tvTag.setTextSize(10f);
+        tvTag.setPadding(dp(7), dp(2), dp(7), dp(2));
+        tvTag.setBackground(makeGlassDrawable(pal.pillTop, pal.pillBot, pal.pillRim, 7, 1));
+        LinearLayout.LayoutParams tagLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tagLp.setMargins(dp(8), 0, 0, 0);
+        topRow.addView(tvTag, tagLp);
+
+        topRow.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
+
+        ImageButton btnX = new ImageButton(this);
+        btnX.setPadding(0, 0, 0, 0);
+        btnX.setImageDrawable(icon(IC_CLOSE, pal.textMuted, 14));
+        btnX.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        btnX.setBackground(makeGlassDrawable(pal.pillTop, pal.pillBot, pal.pillRim, 9, 1));
+        btnX.setOnClickListener(v -> {
+            prefs.edit().putString("ota_dismissed_tag", tagName).apply();
+            dismissUpdateBubble();
+        });
+        topRow.addView(btnX, new LinearLayout.LayoutParams(dp(28), dp(28)));
+        bubble.addView(topRow);
+
+        // Row 2: Title + Clean Changelog Preview
+        TextView tvTitle = new TextView(this);
+        tvTitle.setText(title);
+        tvTitle.setTextColor(pal.textPrimary);
+        tvTitle.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        tvTitle.setTextSize(14f);
+        tvTitle.setSingleLine(true);
+        tvTitle.setEllipsize(TextUtils.TruncateAt.END);
+        tvTitle.setPadding(0, dp(6), 0, dp(2));
+        bubble.addView(tvTitle);
+
+        TextView tvNotes = new TextView(this);
+        tvNotes.setText(notes.replace("
+", " ").trim());
+        tvNotes.setTextColor(pal.textSecondary);
+        tvNotes.setTextSize(11.8f);
+        tvNotes.setMaxLines(2);
+        tvNotes.setEllipsize(TextUtils.TruncateAt.END);
+        tvNotes.setPadding(0, 0, 0, dp(10));
+        bubble.addView(tvNotes);
+
+        // Hidden Live Download Progress Section (Shown in-place when user taps Update Now!)
+        LinearLayout progressWrap = new LinearLayout(this);
+        progressWrap.setOrientation(LinearLayout.VERTICAL);
+        progressWrap.setVisibility(View.GONE);
+
+        ProgressBar pbOta = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        pbOta.setMax(100);
+        pbOta.setProgressTintList(ColorStateList.valueOf(Color.parseColor(pal.statusSuccessHex)));
+        pbOta.setProgressBackgroundTintList(ColorStateList.valueOf(pal.cardRim));
+        LinearLayout.LayoutParams pbLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(6));
+        pbLp.setMargins(0, 0, 0, dp(6));
+        progressWrap.addView(pbOta, pbLp);
+
+        TextView tvOtaStatus = new TextView(this);
+        tvOtaStatus.setText("Preparing direct download...");
+        tvOtaStatus.setTextColor(pal.textSecondary);
+        tvOtaStatus.setTextSize(11.5f);
+        tvOtaStatus.setPadding(0, 0, 0, dp(8));
+        progressWrap.addView(tvOtaStatus);
+        bubble.addView(progressWrap);
+
+        // Row 3: Action Strip (Later | Update Now)
+        LinearLayout actionRow = new LinearLayout(this);
+        actionRow.setOrientation(LinearLayout.HORIZONTAL);
+
+        Button btnLater = createSecondaryButton("Later", 0);
+        btnLater.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams latLp = new LinearLayout.LayoutParams(0, dp(38), 0.75f);
+        latLp.setMargins(0, 0, dp(8), 0);
+        btnLater.setOnClickListener(v -> {
+            if (isOtaDownloading) {
+                otaDownloadCancelled = true;
+            } else {
+                prefs.edit().putString("ota_dismissed_tag", tagName).apply();
+            }
+            dismissUpdateBubble();
+        });
+        actionRow.addView(btnLater, latLp);
+
+        LinearLayout btnUpdateNow = createCenteredActionPill("Update Now", IC_DOWNLOAD, true);
+        btnUpdateNow.setOnClickListener(v -> {
+            if (isOtaDownloading) return;
+            progressWrap.setVisibility(View.VISIBLE);
+            tvNotes.setVisibility(View.GONE);
+            btnUpdateNow.setVisibility(View.GONE);
+            btnLater.setText("Cancel Download");
+            startDirectOtaDownload(apkUrl, apkSize, pbOta, tvOtaStatus, btnLater, btnUpdateNow);
+        });
+        actionRow.addView(btnUpdateNow, new LinearLayout.LayoutParams(0, dp(38), 1.35f));
+        bubble.addView(actionRow);
+
+        updateBubbleContainer.addView(bubble, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        updateBubbleContainer.setVisibility(View.VISIBLE);
+        updateBubbleContainer.setAlpha(0f);
+        updateBubbleContainer.setTranslationY(dp(34));
+        updateBubbleContainer.setScaleX(0.96f);
+        updateBubbleContainer.setScaleY(0.96f);
+        updateBubbleContainer.animate()
+                .alpha(1f)
+                .translationY(0f)
+                .scaleX(1f)
+                .scaleY(1f)
+                .setDuration(220)
+                .setInterpolator(new DecelerateInterpolator(1.7f))
+                .start();
+    }
+
+    private void startDirectOtaDownload(String apkUrl, long expectedSize,
+                                        ProgressBar pbOta, TextView tvOtaStatus,
+                                        Button btnLater, View btnUpdateNow) {
+        isOtaDownloading = true;
+        otaDownloadCancelled = false;
+
+        BG_EXECUTOR.submit(() -> {
+            File outFile = null;
+            HttpURLConnection conn = null;
+            try {
+                File dir = new File(getCacheDir(), "updates");
+                if (!dir.exists()) dir.mkdirs();
+                outFile = new File(dir, "nova_update.apk");
+                if (outFile.exists()) outFile.delete();
+
+                // Follow GitHub Release -> objects.githubusercontent.com redirects reliably
+                String currentUrl = apkUrl;
+                for (int hops = 0; hops < 6; hops++) {
+                    conn = (HttpURLConnection) new URL(currentUrl).openConnection();
+                    conn.setInstanceFollowRedirects(false);
+                    conn.setConnectTimeout(12000);
+                    conn.setReadTimeout(20000);
+                    conn.setRequestProperty("User-Agent", BrandConfig.SHORT_NAME + "-Updater/" + APP_VERSION);
+                    int code = conn.getResponseCode();
+                    if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                        String next = conn.getHeaderField("Location");
+                        conn.disconnect();
+                        if (next == null || next.isEmpty()) throw new IOException("Broken redirect");
+                        currentUrl = next;
+                        continue;
+                    }
+                    if (code < 200 || code >= 300) throw new IOException("HTTP " + code);
+                    break;
+                }
+
+                long total = conn.getContentLengthLong();
+                if (total <= 0) total = expectedSize;
+                final long totalBytes = total;
+
+                byte[] buf = new byte[32768];
+                long downloaded = 0L;
+                long lastUiMs = System.currentTimeMillis();
+                long lastBytes = 0L;
+
+                try (InputStream in = conn.getInputStream();
+                     FileOutputStream fos = new FileOutputStream(outFile)) {
+                    int n;
+                    while ((n = in.read(buf)) != -1) {
+                        if (otaDownloadCancelled) {
+                            outFile.delete();
+                            return;
+                        }
+                        fos.write(buf, 0, n);
+                        downloaded += n;
+
+                        long now = System.currentTimeMillis();
+                        if (now - lastUiMs >= 160) {
+                            long dt = Math.max(1L, now - lastUiMs);
+                            long speed = ((downloaded - lastBytes) * 1000L) / dt;
+                            final int pct = totalBytes > 0 ? (int) Math.min(100, (downloaded * 100L) / totalBytes) : 0;
+                            final String msg = (totalBytes > 0 ? pct + "%  •  " : "")
+                                    + DownloadService.formatBytes(downloaded)
+                                    + (totalBytes > 0 ? " / " + DownloadService.formatBytes(totalBytes) : "")
+                                    + "  •  " + DownloadService.formatBytes(speed) + "/s";
+                            uiHandler.post(() -> {
+                                pbOta.setProgress(pct);
+                                tvOtaStatus.setText(msg);
+                            });
+                            lastUiMs = now;
+                            lastBytes = downloaded;
+                        }
+                    }
+                }
+
+                if (outFile.length() < 100000) {
+                    throw new IOException("Incomplete APK download");
+                }
+
+                final File readyApk = outFile;
+                uiHandler.post(() -> {
+                    pbOta.setProgress(100);
+                    tvOtaStatus.setText("Update ready — launching installer...");
+                    launchApkInstaller(readyApk);
+                });
+            } catch (Exception e) {
+                if (outFile != null && outFile.exists()) outFile.delete();
+                if (!otaDownloadCancelled) {
+                    uiHandler.post(() -> {
+                        tvOtaStatus.setText("Download failed: " + e.getMessage());
+                        btnLater.setText("Close");
+                        btnUpdateNow.setVisibility(View.VISIBLE);
+                    });
+                }
+            } finally {
+                if (conn != null) conn.disconnect();
+                isOtaDownloading = false;
+            }
+        });
+    }
+
+    private void launchApkInstaller(File apkFile) {
+        if (apkFile == null || !apkFile.exists()) return;
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !getPackageManager().canRequestPackageInstalls()) {
+                pendingInstallApkFile = apkFile;
+                Toast.makeText(this, "Enable 'Allow from this source' once to install updates directly", Toast.LENGTH_LONG).show();
+                Intent permIntent = new Intent(
+                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:" + getPackageName()));
+                startActivity(permIntent);
+                return;
+            }
+
+            Uri contentUri = FileProvider.getUriForFile(
+                    this, getPackageName() + ".fileprovider", apkFile);
+            Intent install = new Intent(Intent.ACTION_VIEW);
+            install.setDataAndType(contentUri, "application/vnd.android.package-archive");
+            install.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            dismissUpdateBubble();
+            startActivity(install);
+        } catch (Exception e) {
+            Toast.makeText(this, "Installer error: " + e.getMessage(), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    // =========================================================================
     // DEVELOPER PAGE, VISUAL 2-COLUMN TAB SWITCHER, BOOKMARKS, HISTORY & UTILS
     // =========================================================================
 
@@ -5020,39 +5710,38 @@ public class MainActivity extends AppCompatActivity {
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
 
         LinearLayout outer = createModalOuterContainer();
-        outer.addView(createModalHeader("About & Developer", IC_USER, dialog::dismiss));
+        outer.addView(createModalHeader("About " + BrandConfig.APP_NAME, IC_USER, dialog::dismiss));
 
         LinearLayout card = createGlassCard();
         TextView tvInfo = new TextView(this);
-        tvInfo.setText("NOVA Browser v" + APP_VERSION + " — Minimal Studio Edition\n\n"
-                + "Developer: " + DEV_NAME + "\n"
-                + "Email: " + DEV_EMAIL + "\n"
-                + "GitHub: @shahalamlaskarofficial\n\n"
-                + "Regular Updates:\n"
-                + "NOVA Browser is actively maintained with regular updates bringing stronger filter lists, faster startup & rendering, download stability, and RAM optimization. Check Releases for seamless in-place APK updates.");
+        tvInfo.setText(BrandConfig.APP_NAME + " v" + APP_VERSION + " — Ultra-Low RAM Edition\n\n"
+                + "Developer: " + BrandConfig.DEV_NAME + "\n"
+                + "Email: " + BrandConfig.DEV_EMAIL + "\n"
+                + "GitHub: @" + BrandConfig.GITHUB_OWNER + "\n\n"
+                + "Direct In-App Updates:\n"
+                + BrandConfig.APP_NAME + " automatically checks GitHub Releases and installs signed updates right inside the browser with a single tap—no uninstall needed.");
         tvInfo.setTextColor(pal.textSecondary);
         tvInfo.setTextSize(12.5f);
         tvInfo.setLineSpacing(dp(2), 1f);
         card.addView(tvInfo);
         outer.addView(card);
 
-        Button btnEmail = createPrimaryButton("Email Developer", IC_MAIL);
-        LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(40));
-        bLp.setMargins(0, 0, 0, dp(8));
+        Button btnCheckOta = createPrimaryButton("Check for Direct Update Now", IC_DOWNLOAD);
+        LinearLayout.LayoutParams uLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(40));
+        uLp.setMargins(0, 0, 0, dp(8));
+        btnCheckOta.setOnClickListener(v -> {
+            dialog.dismiss();
+            checkForAppUpdate(true);
+        });
+        outer.addView(btnCheckOta, uLp);
+
+        Button btnEmail = createSecondaryButton("Email Developer", IC_MAIL);
         btnEmail.setOnClickListener(v -> {
             Intent email = new Intent(Intent.ACTION_SENDTO);
-            email.setData(Uri.parse("mailto:" + DEV_EMAIL + "?subject=" + Uri.encode("NOVA Browser v" + APP_VERSION + " Feedback")));
-            startActivity(Intent.createChooser(email, "Email " + DEV_NAME));
+            email.setData(Uri.parse("mailto:" + BrandConfig.DEV_EMAIL + "?subject=" + Uri.encode(BrandConfig.APP_NAME + " v" + APP_VERSION + " Feedback")));
+            startActivity(Intent.createChooser(email, "Email " + BrandConfig.DEV_NAME));
         });
-        outer.addView(btnEmail, bLp);
-
-        Button btnGit = createSecondaryButton("Check GitHub Releases", IC_RELOAD);
-        btnGit.setOnClickListener(v -> {
-            WebView wv = getCurrentWebView();
-            if (wv != null) wv.loadUrl(DEV_GITHUB + "/Nova-Browser--advanced-/releases");
-            dialog.dismiss();
-        });
-        outer.addView(btnGit, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(39)));
+        outer.addView(btnEmail, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(39)));
 
         showGlassModal(dialog, outer, false);
     }
@@ -5348,7 +6037,7 @@ public class MainActivity extends AppCompatActivity {
             miniHome.setPadding(dp(10), dp(10), dp(10), dp(10));
 
             TextView tvBrand = new TextView(this);
-            tvBrand.setText(isHome ? "NOVA" : mono);
+            tvBrand.setText(isHome ? BrandConfig.SHORT_NAME : mono);
             tvBrand.setTextColor(pal.textPrimary);
             tvBrand.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
             tvBrand.setTextSize(isHome ? 15f : 22f);
@@ -5401,6 +6090,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void showPerformanceOptimizerDialog() {
+        enforceStrict15MbBudget(false);
         final String syncedRam = getRamUsageMb();
         pushLiveStatsToHomeAndShield(syncedRam);
         StudioPalette pal = getPalette();
@@ -5408,15 +6098,15 @@ public class MainActivity extends AppCompatActivity {
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
 
         LinearLayout outer = createModalOuterContainer();
-        outer.addView(createModalHeader("RAM & Battery Optimizer", IC_BOLT, dialog::dismiss));
+        outer.addView(createModalHeader("Hard 15 MB RAM Guard", IC_BOLT, dialog::dismiss));
 
         LinearLayout card = createGlassCard();
         TextView tv = new TextView(this);
-        tv.setText("JVM Heap Used: " + syncedRam + "\n"
-                + "Blocklist Index: Binary FNV-1a (~1.4 MB, ~4ms Load)\n"
+        tv.setText("JVM Heap Used: " + syncedRam + "  /  " + HARD_RAM_CEILING_MB + " MB Hard Cap\n"
+                + "Filter Index: Off-Heap mmap (0.0 MB JVM Heap)\n"
                 + "Active Filter Rules: " + String.format(Locale.US, "%,d", getTotalActiveRulesCount()) + "\n"
-                + "Host Cache Entries: " + hostVerdictCache.size() + " / " + MAX_HOST_CACHE + "\n"
-                + "Active Tabs: 1  •  Suspended Tabs: " + Math.max(0, tabs.size() - 1) + "\n"
+                + "Host Cache: " + hostVerdictCache.size() + " / " + MAX_HOST_CACHE + "  •  Icons: " + iconCache.size() + " / " + MAX_ICON_CACHE + "\n"
+                + "Auto-Trims: " + ramAutoTrimsCount + "  •  Hibernated: " + ramHibernationsCount + "  •  Evicted: " + ramEvictionsCount + "\n"
                 + "Battery Saver (Pause Timers): " + (isBatterySaver ? "Enabled" : "Disabled"));
         tv.setTextColor(pal.textSecondary);
         tv.setTextSize(12.2f);
@@ -5427,18 +6117,13 @@ public class MainActivity extends AppCompatActivity {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
 
-        Button btnBoost = createPrimaryButton("Boost RAM Now", IC_BOLT);
+        Button btnBoost = createPrimaryButton("Hard Reclaim Now", IC_BOLT);
         LinearLayout.LayoutParams l1 = new LinearLayout.LayoutParams(0, dp(39), 1f);
         l1.setMargins(0, 0, dp(8), 0);
         btnBoost.setOnClickListener(v -> {
-            hostVerdictCache.clear();
-            for (int i = 0; i < tabs.size(); i++) {
-                tabs.get(i).clearCache(false);
-                if (i != currentTabIndex) tabs.get(i).onPause();
-            }
-            System.gc();
+            enforceStrict15MbBudget(true);
             pushLiveStatsToHomeAndShield();
-            Toast.makeText(this, "RAM trimmed (" + getRamUsageMb() + ")", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "Hard RAM reclaim done (" + getRamUsageMb() + ")", Toast.LENGTH_SHORT).show();
             dialog.dismiss();
         });
         row.addView(btnBoost, l1);

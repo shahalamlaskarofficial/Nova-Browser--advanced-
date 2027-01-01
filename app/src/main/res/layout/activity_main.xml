@@ -34,7 +34,7 @@
                 android:layout_height="38dp"
                 android:scaleType="centerInside"
                 android:padding="9dp"
-                android:contentDescription="NOVA Shield" />
+                android:contentDescription="Shield" />
 
             <EditText
                 android:id="@+id/etUrl"
@@ -43,7 +43,7 @@
                 android:layout_weight="1"
                 android:layout_marginStart="6dp"
                 android:layout_marginEnd="6dp"
-                android:hint="Search NOVA or enter URL..."
+                android:hint="Search or enter URL..."
                 android:textColor="#F4F4F5"
                 android:textColorHint="#71717A"
                 android:fontFamily="sans-serif"
@@ -239,6 +239,17 @@
         </LinearLayout>
 
     </LinearLayout>
+
+    <!-- Floating In-App OTA Update Bubble (Anchored smoothly above Bottom Dock) -->
+    <FrameLayout
+        android:id="@+id/updateBubbleContainer"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom"
+        android:layout_marginStart="10dp"
+        android:layout_marginEnd="10dp"
+        android:layout_marginBottom="66dp"
+        android:visibility="gone" />
 
     <!-- Hardware-Accelerated Embedded Fullscreen Tab Switcher Overlay (120Hz Smooth) -->
     <FrameLayout
