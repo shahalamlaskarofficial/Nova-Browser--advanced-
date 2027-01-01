@@ -129,7 +129,7 @@ public class MainActivity extends AppCompatActivity {
     private static final String DEV_NAME = BrandConfig.DEV_NAME;
     private static final String DEV_EMAIL = BrandConfig.DEV_EMAIL;
     private static final String DEV_GITHUB = BrandConfig.GITHUB_PROFILE_URL;
-    private static final String APP_VERSION = "5.2";
+    private static final String APP_VERSION = "5.3";
     private static final int MAX_SYNCED_DOMAINS = 550000; // Up to 5.5 Lakh domains (0 MB JVM Heap via mmap!)
     private static final int MAX_HOST_CACHE = 320;        // Tight low-RAM cache
     private static final int MAX_ICON_CACHE = 32;
@@ -828,7 +828,10 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    private FrameLayout webContainer, fullscreenVideoContainer, tabSwitcherOverlay, updateBubbleContainer;
+    private FrameLayout webContainer, fullscreenVideoContainer, tabSwitcherOverlay, updateBubbleContainer, wateryEffectContainer;
+    private WateryBlurEffectView wateryEffectView;
+    private boolean isWateryTransitionsEnabled = false;
+    private Runnable wateryDemoRunnable = null;
     private final AtomicInteger suggestSeq = new AtomicInteger(0);
     private EditText etUrl, etFind;
     private ProgressBar progressBar;
@@ -1076,6 +1079,7 @@ public class MainActivity extends AppCompatActivity {
         isUrlTrackerStrip = prefs.getBoolean("url_tracker_strip", true);
         isFingerprintProtect = prefs.getBoolean("fingerprint_protect", shieldMode == SHIELD_MODE_EXTREME);
         isForceDarkWeb = prefs.getBoolean("force_dark_web", false);
+        isWateryTransitionsEnabled = prefs.getBoolean("watery_transitions", false);
         isBatterySaver = prefs.getBoolean("battery_saver", true);
         currentTheme = prefs.getString("nova_theme_v48", THEME_OBSIDIAN);
         allowlistDomains = new HashSet<>(prefs.getStringSet("allowlist", new HashSet<>()));
@@ -1120,6 +1124,10 @@ public class MainActivity extends AppCompatActivity {
         fullscreenVideoContainer = findViewById(R.id.fullscreenVideoContainer);
         tabSwitcherOverlay = findViewById(R.id.tabSwitcherOverlay);
         updateBubbleContainer = findViewById(R.id.updateBubbleContainer);
+        wateryEffectContainer = findViewById(R.id.wateryEffectContainer);
+        wateryEffectView = new WateryBlurEffectView(this);
+        wateryEffectContainer.addView(wateryEffectView, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         etUrl = findViewById(R.id.etUrl);
         etFind = findViewById(R.id.etFind);
         progressBar = findViewById(R.id.progressBar);
@@ -1947,14 +1955,28 @@ public class MainActivity extends AppCompatActivity {
             });
         outer.addView(card);
 
-        Button btnCheckUpd = createSecondaryButton("Check for App Updates (Direct OTA)", IC_DOWNLOAD);
-        LinearLayout.LayoutParams updLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(40));
-        updLp.setMargins(0, 0, 0, dp(8));
+        LinearLayout utilRow = new LinearLayout(this);
+        utilRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams uRowLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        uRowLp.setMargins(0, 0, 0, dp(8));
+
+        Button btnCheckUpd = createSecondaryButton("Check Updates", IC_DOWNLOAD);
+        LinearLayout.LayoutParams u1Lp = new LinearLayout.LayoutParams(0, dp(40), 1f);
+        u1Lp.setMargins(0, 0, dp(7), 0);
         btnCheckUpd.setOnClickListener(v -> {
             dialog.dismiss();
             checkForAppUpdate(true);
         });
-        outer.addView(btnCheckUpd, updLp);
+        utilRow.addView(btnCheckUpd, u1Lp);
+
+        Button btnWateryTest = createSecondaryButton("Watery FX Demo", IC_BOLT);
+        btnWateryTest.setOnClickListener(v -> {
+            dialog.dismiss();
+            runWateryBlurDemo();
+        });
+        utilRow.addView(btnWateryTest, new LinearLayout.LayoutParams(0, dp(40), 1f));
+        outer.addView(utilRow, uRowLp);
 
         Button btnDefault = createPrimaryButton("Set " + BrandConfig.SHORT_NAME + " as Default Browser", IC_GLOBE);
         LinearLayout.LayoutParams defLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(40));
@@ -3410,6 +3432,44 @@ public class MainActivity extends AppCompatActivity {
         });
         wpCard.addView(btnClearWp, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(38)));
         body.addView(wpCard);
+
+        LinearLayout fxCard = createGlassCard();
+        fxCard.addView(makeSectionLabel("WATERY DIFFUSION BLUR ENGINE"));
+
+        TextView tvFxSub = new TextView(this);
+        tvFxSub.setText(wateryEffectView != null && wateryEffectView.isGpuShaderActive()
+                ? "GPU AGSL Liquid Shader Active (120Hz) • Stippled Watery Blur & Crystallize Reveal"
+                : "Fluid Frost Canvas Engine Active • Watery Blur & Crystallize Reveal");
+        tvFxSub.setTextColor(pal.textSecondary);
+        tvFxSub.setTextSize(11.8f);
+        tvFxSub.setPadding(0, 0, 0, dp(9));
+        fxCard.addView(tvFxSub);
+
+        LinearLayout fxRow = new LinearLayout(this);
+        fxRow.setOrientation(LinearLayout.HORIZONTAL);
+
+        Button btnPreviewFx = createPrimaryButton("Preview Watery FX", IC_BOLT);
+        btnPreviewFx.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams fx1Lp = new LinearLayout.LayoutParams(0, dp(39), 1f);
+        fx1Lp.setMargins(0, 0, dp(7), 0);
+        btnPreviewFx.setOnClickListener(v -> {
+            dialog.dismiss();
+            runWateryBlurDemo();
+        });
+        fxRow.addView(btnPreviewFx, fx1Lp);
+
+        Button btnToggleFx = createSecondaryButton(
+                isWateryTransitionsEnabled ? "Page FX: ON" : "Page FX: OFF", IC_CHECK);
+        btnToggleFx.setGravity(Gravity.CENTER);
+        btnToggleFx.setOnClickListener(v -> {
+            isWateryTransitionsEnabled = !isWateryTransitionsEnabled;
+            prefs.edit().putBoolean("watery_transitions", isWateryTransitionsEnabled).apply();
+            btnToggleFx.setText(isWateryTransitionsEnabled ? "Page FX: ON" : "Page FX: OFF");
+            Toast.makeText(this, "Watery Page Transitions " + (isWateryTransitionsEnabled ? "ON" : "OFF"), Toast.LENGTH_SHORT).show();
+        });
+        fxRow.addView(btnToggleFx, new LinearLayout.LayoutParams(0, dp(39), 1f));
+        fxCard.addView(fxRow);
+        body.addView(fxCard);
 
         outer.addView(sc);
         showGlassModal(dialog, outer, false);
@@ -4957,6 +5017,10 @@ public class MainActivity extends AppCompatActivity {
                     if (etUrl.hasFocus()) etUrl.clearFocus();
                     isOnHomePage = home;
                     pageBlockedCount = 0;
+                    if (!home && isWateryTransitionsEnabled && wateryEffectView != null && wateryDemoRunnable == null) {
+                        wateryEffectView.setMaxBlurDp(9f);
+                        wateryEffectView.startEffect(webContainer, "Loading...");
+                    }
                     if (home) {
                         setUrlBarTextSilently("");
                         updateShieldToolbarIcon(false);
@@ -4983,6 +5047,9 @@ public class MainActivity extends AppCompatActivity {
                 if (view == getCurrentWebView()) {
                     isOnHomePage = home;
                     progressBar.setVisibility(View.GONE);
+                    if (wateryEffectView != null && wateryEffectView.isActive() && wateryDemoRunnable == null) {
+                        wateryEffectView.crystallize(null);
+                    }
                     if (home) pushLiveStatsToHomeAndShield();
                 }
                 if (!isIncognito && !home) {
@@ -5299,7 +5366,46 @@ public class MainActivity extends AppCompatActivity {
     }
 
     // =========================================================================
-    // DIRECT IN-APP OTA UPDATE CHECKER + FLOATING STUDIO POPUP BUBBLE
+    // WATERY BLUR INTERACTIVE DEMO (EXACT LIQUID DIFFUSION + CRYSTALLIZE REVEAL)
+    // =========================================================================
+
+    private void runWateryBlurDemo() {
+        if (wateryEffectView == null || webContainer == null) return;
+        if (wateryDemoRunnable != null) {
+            uiHandler.removeCallbacks(wateryDemoRunnable);
+            wateryDemoRunnable = null;
+        }
+        wateryEffectView.setMaxBlurDp(12.5f);
+        wateryEffectView.startEffect(webContainer, "Reading your view...");
+        final int[] pct = {8};
+        wateryDemoRunnable = new Runnable() {
+            @Override
+            public void run() {
+                if (wateryEffectView == null || !wateryEffectView.isActive()) {
+                    wateryDemoRunnable = null;
+                    return;
+                }
+                int p = pct[0];
+                if (p < 35) {
+                    wateryEffectView.setProgress(p, "Reading your view");
+                } else if (p < 68) {
+                    wateryEffectView.setProgress(p, "Applying liquid diffusion");
+                } else if (p < 100) {
+                    wateryEffectView.setProgress(p, "Refining textures");
+                } else {
+                    wateryEffectView.setProgress(100, "Complete");
+                    wateryEffectView.crystallize(() -> wateryDemoRunnable = null);
+                    return;
+                }
+                pct[0] += 7;
+                uiHandler.postDelayed(this, 185);
+            }
+        };
+        uiHandler.postDelayed(wateryDemoRunnable, 240);
+    }
+
+    // =========================================================================
+    // 4-LAYER VERIFIED IN-APP OTA UPDATER (ZERO REPEAT-UPDATE LOOPS)
     // =========================================================================
 
     private int[] parseVersionTriplet(String raw) {
@@ -5315,24 +5421,69 @@ public class MainActivity extends AppCompatActivity {
         return out;
     }
 
-    private long getInstalledVersionCodeLong() {
+    private String getInstalledBuildTag() {
         try {
-            PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
-            return Build.VERSION.SDK_INT >= Build.VERSION_CODES.P ? pi.getLongVersionCode() : pi.versionCode;
-        } catch (Exception e) {
-            return 0L;
-        }
+            String baked = getString(R.string.nova_build_tag);
+            if (baked != null && !baked.trim().isEmpty()) return baked.trim();
+        } catch (Exception ignored) {}
+        return "v" + APP_VERSION + "." + getInstalledBuildNumber();
     }
 
-    private boolean isRemoteReleaseNewer(String remoteTag) {
-        int[] remote = parseVersionTriplet(remoteTag);
+    private long getInstalledBuildNumber() {
+        long pkgCode = 0L;
+        try {
+            PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
+            pkgCode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P ? pi.getLongVersionCode() : pi.versionCode;
+        } catch (Exception ignored) {}
+
+        long resBuild = 0L;
+        try {
+            resBuild = getResources().getInteger(R.integer.nova_build_number);
+        } catch (Exception ignored) {}
+
+        return Math.max(pkgCode, resBuild);
+    }
+
+    private String getInstalledVersionDisplay() {
+        long b = getInstalledBuildNumber();
+        return "v" + APP_VERSION + (b > 0 ? " (Build #" + b + ")" : "");
+    }
+
+    /**
+     * Strict 3-check version comparator:
+     *  1. Exact tag match against baked R.string.nova_build_tag -> NOT newer.
+     *  2. Exact GitHub Release ID match against last installed release -> NOT newer.
+     *  3. Semantic major.minor.build comparison against installed APP_VERSION + build number.
+     */
+    private boolean isRemoteReleaseNewer(String remoteTag, long remoteReleaseId) {
+        if (remoteTag == null || remoteTag.trim().isEmpty()) return false;
+        String cleanRemote = remoteTag.trim();
+        String installedTag = getInstalledBuildTag();
+
+        // Layer 1: Exact baked build tag match (e.g. "v5.3.75" == "v5.3.75")
+        if (cleanRemote.equalsIgnoreCase(installedTag)) return false;
+
+        // Layer 2: Compare major.minor.build numerically
+        int[] remote = parseVersionTriplet(cleanRemote);
         int[] local = parseVersionTriplet(APP_VERSION);
-        long localCode = getInstalledVersionCodeLong();
+        long localBuild = getInstalledBuildNumber();
 
         if (remote[0] != local[0]) return remote[0] > local[0];
         if (remote[1] != local[1]) return remote[1] > local[1];
-        if (remote[2] > 0 && localCode > 0) return remote[2] > localCode;
-        return false;
+        if (remote[2] > 0 && localBuild > 0) {
+            if (remote[2] <= localBuild) return false;
+        } else {
+            // Same major.minor and no newer build number
+            return false;
+        }
+
+        // Layer 3: Guard against re-prompting a release ID already confirmed installed on this exact versionCode
+        long confirmedRelId = prefs.getLong("ota_installed_release_id", -1L);
+        long confirmedCode = prefs.getLong("ota_installed_version_code", -1L);
+        if (remoteReleaseId > 0 && remoteReleaseId == confirmedRelId && confirmedCode == localBuild) {
+            return false;
+        }
+        return true;
     }
 
     private void checkForAppUpdate(boolean manualTrigger) {
@@ -5341,7 +5492,7 @@ public class MainActivity extends AppCompatActivity {
             return;
         }
         if (manualTrigger) {
-            Toast.makeText(this, "Checking for updates...", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "Verifying latest release...", Toast.LENGTH_SHORT).show();
         }
 
         BG_EXECUTOR.submit(() -> {
@@ -5369,7 +5520,8 @@ public class MainActivity extends AppCompatActivity {
                 }
 
                 JSONObject rel = new JSONObject(sb.toString());
-                String tagName = rel.optString("tag_name", "");
+                long releaseId = rel.optLong("id", -1L);
+                String tagName = rel.optString("tag_name", "").trim();
                 String releaseName = rel.optString("name", tagName);
                 String notes = rel.optString("body", "").replace("\r", "").trim();
                 JSONArray assets = rel.optJSONArray("assets");
@@ -5388,27 +5540,29 @@ public class MainActivity extends AppCompatActivity {
                     }
                 }
 
-                if (apkUrl == null || apkUrl.isEmpty() || !isRemoteReleaseNewer(tagName)) {
+                if (apkUrl == null || apkUrl.isEmpty() || !isRemoteReleaseNewer(tagName, releaseId)) {
                     if (manualTrigger) {
+                        final String verDisplay = getInstalledVersionDisplay();
                         uiHandler.post(() -> Toast.makeText(this,
-                                BrandConfig.APP_NAME + " v" + APP_VERSION + " is up to date",
-                                Toast.LENGTH_SHORT).show());
+                                BrandConfig.APP_NAME + " " + verDisplay + " is up to date",
+                                Toast.LENGTH_LONG).show());
                     }
                     return;
                 }
 
                 String dismissedTag = prefs.getString("ota_dismissed_tag", "");
-                if (!manualTrigger && tagName.equals(dismissedTag)) {
+                if (!manualTrigger && tagName.equalsIgnoreCase(dismissedTag)) {
                     return;
                 }
 
                 final String fTag = tagName;
+                final long fRelId = releaseId;
                 final String fTitle = releaseName.isEmpty() ? (BrandConfig.APP_NAME + " " + tagName) : releaseName;
                 final String fNotes = notes.isEmpty() ? "Performance improvements, bug fixes, and updated filter rules." : notes;
                 final String fApkUrl = apkUrl;
                 final long fSize = apkSize;
 
-                uiHandler.post(() -> showFloatingUpdateBubble(fTag, fTitle, fNotes, fApkUrl, fSize));
+                uiHandler.post(() -> showFloatingUpdateBubble(fTag, fRelId, fTitle, fNotes, fApkUrl, fSize));
             } catch (Exception e) {
                 if (manualTrigger) {
                     uiHandler.post(() -> Toast.makeText(this, "Update check failed — check internet", Toast.LENGTH_SHORT).show());
@@ -5433,23 +5587,23 @@ public class MainActivity extends AppCompatActivity {
                 .start();
     }
 
-    private void showFloatingUpdateBubble(String tagName, String title, String notes, String apkUrl, long apkSize) {
+    private void showFloatingUpdateBubble(String tagName, long releaseId, String title, String notes, String apkUrl, long apkSize) {
         if (updateBubbleContainer == null) return;
         StudioPalette pal = getPalette();
         updateBubbleContainer.removeAllViews();
 
-        // Sleek Floating Frosted Obsidian Studio Bubble
+        // High-opacity crisp frosted Obsidian Studio Bubble (zero background text bleed-through)
         LinearLayout bubble = new LinearLayout(this);
         bubble.setOrientation(LinearLayout.VERTICAL);
         bubble.setPadding(dp(14), dp(12), dp(14), dp(12));
-        int bgTop = pal.isLight ? Color.parseColor("#FCFFFFFF") : Color.parseColor("#F7161920");
-        int bgBot = pal.isLight ? Color.parseColor("#FCF3F4F6") : Color.parseColor("#F70E1015");
-        bubble.setBackground(makeGlassDrawable(bgTop, bgBot, Color.parseColor("#5534D399"), 20, 1));
+        int bgTop = pal.isLight ? Color.parseColor("#FEFFFFFF") : Color.parseColor("#FE151820");
+        int bgBot = pal.isLight ? Color.parseColor("#FEF3F4F6") : Color.parseColor("#FE0D0F14");
+        bubble.setBackground(makeGlassDrawable(bgTop, bgBot, Color.parseColor("#6634D399"), 20, 1));
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
             bubble.setElevation(dp(12));
         }
 
-        // Row 1: Emerald Live Dot + UPDATE AVAILABLE + Version Pill + Size + Dismiss X
+        // Row 1: Emerald Dot + UPDATE AVAILABLE + Tag/Size Pill + Close X
         LinearLayout topRow = new LinearLayout(this);
         topRow.setOrientation(LinearLayout.HORIZONTAL);
         topRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -5497,7 +5651,7 @@ public class MainActivity extends AppCompatActivity {
         topRow.addView(btnX, new LinearLayout.LayoutParams(dp(28), dp(28)));
         bubble.addView(topRow);
 
-        // Row 2: Title + Clean Changelog Preview
+        // Row 2: Title + Changelog Preview
         TextView tvTitle = new TextView(this);
         tvTitle.setText(title);
         tvTitle.setTextColor(pal.textPrimary);
@@ -5517,7 +5671,7 @@ public class MainActivity extends AppCompatActivity {
         tvNotes.setPadding(0, 0, 0, dp(10));
         bubble.addView(tvNotes);
 
-        // Hidden Live Download Progress Section (Shown in-place when user taps Update Now!)
+        // Live Progress Section
         LinearLayout progressWrap = new LinearLayout(this);
         progressWrap.setOrientation(LinearLayout.VERTICAL);
         progressWrap.setVisibility(View.GONE);
@@ -5563,7 +5717,7 @@ public class MainActivity extends AppCompatActivity {
             tvNotes.setVisibility(View.GONE);
             btnUpdateNow.setVisibility(View.GONE);
             btnLater.setText("Cancel Download");
-            startDirectOtaDownload(apkUrl, apkSize, pbOta, tvOtaStatus, btnLater, btnUpdateNow);
+            startDirectOtaDownload(tagName, releaseId, apkUrl, apkSize, pbOta, tvOtaStatus, btnLater, btnUpdateNow);
         });
         actionRow.addView(btnUpdateNow, new LinearLayout.LayoutParams(0, dp(38), 1.35f));
         bubble.addView(actionRow);
@@ -5585,7 +5739,7 @@ public class MainActivity extends AppCompatActivity {
                 .start();
     }
 
-    private void startDirectOtaDownload(String apkUrl, long expectedSize,
+    private void startDirectOtaDownload(String tagName, long releaseId, String apkUrl, long expectedSize,
                                         ProgressBar pbOta, TextView tvOtaStatus,
                                         Button btnLater, View btnUpdateNow) {
         isOtaDownloading = true;
@@ -5600,7 +5754,6 @@ public class MainActivity extends AppCompatActivity {
                 outFile = new File(dir, "nova_update.apk");
                 if (outFile.exists()) outFile.delete();
 
-                // Follow GitHub Release -> objects.githubusercontent.com redirects reliably
                 String currentUrl = apkUrl;
                 for (int hops = 0; hops < 6; hops++) {
                     conn = (HttpURLConnection) new URL(currentUrl).openConnection();
@@ -5663,10 +5816,37 @@ public class MainActivity extends AppCompatActivity {
                     throw new IOException("Incomplete APK download");
                 }
 
+                // Layer 4: Pre-install APK archive verification (checks packageName & versionCode)
+                PackageInfo archiveInfo = getPackageManager().getPackageArchiveInfo(outFile.getAbsolutePath(), 0);
+                if (archiveInfo != null) {
+                    if (!getPackageName().equals(archiveInfo.packageName)) {
+                        outFile.delete();
+                        throw new IOException("Package mismatch");
+                    }
+                    long apkCode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                            ? archiveInfo.getLongVersionCode() : archiveInfo.versionCode;
+                    long installedCode = getInstalledBuildNumber();
+                    if (apkCode > 0 && installedCode > 0 && apkCode <= installedCode
+                            && APP_VERSION.equals(archiveInfo.versionName)) {
+                        prefs.edit()
+                                .putLong("ota_installed_release_id", releaseId)
+                                .putLong("ota_installed_version_code", installedCode)
+                                .apply();
+                        outFile.delete();
+                        uiHandler.post(() -> {
+                            dismissUpdateBubble();
+                            Toast.makeText(MainActivity.this,
+                                    "Verified: " + BrandConfig.APP_NAME + " " + getInstalledVersionDisplay() + " is already installed",
+                                    Toast.LENGTH_LONG).show();
+                        });
+                        return;
+                    }
+                }
+
                 final File readyApk = outFile;
                 uiHandler.post(() -> {
                     pbOta.setProgress(100);
-                    tvOtaStatus.setText("Update ready — launching installer...");
+                    tvOtaStatus.setText("Verified " + tagName + " — launching installer...");
                     launchApkInstaller(readyApk);
                 });
             } catch (Exception e) {
@@ -5724,7 +5904,7 @@ public class MainActivity extends AppCompatActivity {
 
         LinearLayout card = createGlassCard();
         TextView tvInfo = new TextView(this);
-        tvInfo.setText(BrandConfig.APP_NAME + " v" + APP_VERSION + " — Ultra-Low RAM Edition\n\n"
+        tvInfo.setText(BrandConfig.APP_NAME + " " + getInstalledVersionDisplay() + " — Ultra-Low RAM Edition\n\n"
                 + "Developer: " + BrandConfig.DEV_NAME + "\n"
                 + "Email: " + BrandConfig.DEV_EMAIL + "\n"
                 + "GitHub: @" + BrandConfig.GITHUB_OWNER + "\n\n"

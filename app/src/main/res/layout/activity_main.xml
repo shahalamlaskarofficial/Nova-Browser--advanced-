@@ -150,6 +150,13 @@
                 android:layout_width="match_parent"
                 android:layout_height="match_parent" />
 
+            <FrameLayout
+                android:id="@+id/wateryEffectContainer"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:clickable="false"
+                android:focusable="false" />
+
             <LinearLayout
                 android:id="@+id/layoutSuggestions"
                 android:layout_width="match_parent"
