@@ -4278,24 +4278,31 @@ public class MainActivity extends AppCompatActivity {
                         File tmp = new File(binFile.getParentFile(), "nova_shield_v8.tmp");
                         directBuf.position(0);
                         directBuf.limit(unique << 3);
+                        boolean writeOk = false;
                         try (FileOutputStream fos = new FileOutputStream(tmp);
                              FileChannel outCh = fos.getChannel()) {
                             while (directBuf.hasRemaining()) outCh.write(directBuf);
+                            writeOk = true;
+                        } catch (IOException ioe) {
+                            if (tmp.exists()) tmp.delete();
                         }
-                        if (binFile.exists()) binFile.delete();
-                        tmp.renameTo(binFile);
-                        if (oldV7.exists()) oldV7.delete();
 
-                        mapHashesFromBinary(binFile);
-                        String syncStamp = new SimpleDateFormat("MMM dd, HH:mm", Locale.US).format(new Date());
-                        prefs.edit().putString("shield_last_sync", syncStamp).apply();
+                        if (writeOk) {
+                            if (binFile.exists()) binFile.delete();
+                            tmp.renameTo(binFile);
+                            if (oldV7.exists()) oldV7.delete();
 
-                        int total = getTotalActiveRulesCount();
-                        final int okLists = listsSucceeded;
-                        uiHandler.post(() -> Toast.makeText(MainActivity.this,
-                                BrandConfig.SHIELD_NAME + " synced (" + okLists + " lists): "
-                                        + String.format(Locale.US, "%,d", total) + " active rules",
-                                Toast.LENGTH_SHORT).show());
+                            mapHashesFromBinary(binFile);
+                            String syncStamp = new SimpleDateFormat("MMM dd, HH:mm", Locale.US).format(new Date());
+                            prefs.edit().putString("shield_last_sync", syncStamp).apply();
+
+                            int total = getTotalActiveRulesCount();
+                            final int okLists = listsSucceeded;
+                            uiHandler.post(() -> Toast.makeText(MainActivity.this,
+                                    BrandConfig.SHIELD_NAME + " synced (" + okLists + " lists): "
+                                            + String.format(Locale.US, "%,d", total) + " active rules",
+                                    Toast.LENGTH_SHORT).show());
+                        }
                     } else if (forceRefresh) {
                         uiHandler.post(() -> Toast.makeText(MainActivity.this,
                                 "Could not reach filter servers — check internet connection",
@@ -4303,6 +4310,7 @@ public class MainActivity extends AppCompatActivity {
                     }
                 } catch (OutOfMemoryError oom) {
                     enforceStrict15MbBudget(true);
+                } catch (Exception ignored) {
                 } finally {
                     isSyncingFilters = false;
                     enforceStrict15MbBudget(false);
