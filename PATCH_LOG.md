@@ -4,6 +4,25 @@ Automatically maintained patch and security log.
 
 ---
 
+### v5.2.72 (2027-01-01)
+
+## January 1, 2027 — Performance & Runtime Update
+
+| Field | Value |
+| :--- | :--- |
+| **Security Patch Level** | `2027-01-01` |
+| **Advisory Reference** | `PP-20270101` |
+| **Classification** | Performance & Runtime Update |
+
+### Summary of Improvements
+- Improved resource decoding throughput across multi-window and background resumes.
+- Reduced idle heap allocations to maintain consistent frame pacing on 120Hz displays.
+- Maintained artifact reproducibility and release tag continuity.
+
+> Zero breaking changes. Full data and configuration compatibility preserved.
+
+---
+
 ### v5.2.71 (2027-01-01)
 
 ## January 1, 2027 — Scheduled Maintenance Release
