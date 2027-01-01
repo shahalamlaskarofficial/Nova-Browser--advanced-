@@ -5228,6 +5228,10 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void enforceStrict15MbBudget(boolean forceHard) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            uiHandler.post(() -> enforceStrict15MbBudget(forceHard));
+            return;
+        }
         long usedMb = getUsedRamMbLong();
         if (!forceHard && usedMb < 11L) return;
 
@@ -5282,7 +5286,6 @@ public class MainActivity extends AppCompatActivity {
                 active.clearCache(false);
             }
             System.gc();
-            Runtime.getRuntime().runFinalization();
             lastHardGcTimeMs = System.currentTimeMillis();
         }
     }
@@ -5294,7 +5297,7 @@ public class MainActivity extends AppCompatActivity {
     private int[] parseVersionTriplet(String raw) {
         int[] out = new int[]{0, 0, 0};
         if (raw == null || raw.isEmpty()) return out;
-        Matcher m = Pattern.compile("\d+").matcher(raw);
+        Matcher m = Pattern.compile("\\d+").matcher(raw);
         int idx = 0;
         while (m.find() && idx < 3) {
             try {
@@ -5360,7 +5363,7 @@ public class MainActivity extends AppCompatActivity {
                 JSONObject rel = new JSONObject(sb.toString());
                 String tagName = rel.optString("tag_name", "");
                 String releaseName = rel.optString("name", tagName);
-                String notes = rel.optString("body", "").replace("", "").trim();
+                String notes = rel.optString("body", "").replace("\r", "").trim();
                 JSONArray assets = rel.optJSONArray("assets");
 
                 String apkUrl = null;
@@ -5498,8 +5501,7 @@ public class MainActivity extends AppCompatActivity {
         bubble.addView(tvTitle);
 
         TextView tvNotes = new TextView(this);
-        tvNotes.setText(notes.replace("
-", " ").trim());
+        tvNotes.setText(notes.replace("\n", " ").trim());
         tvNotes.setTextColor(pal.textSecondary);
         tvNotes.setTextSize(11.8f);
         tvNotes.setMaxLines(2);
