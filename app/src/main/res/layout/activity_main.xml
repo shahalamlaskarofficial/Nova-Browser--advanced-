@@ -10,6 +10,8 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:orientation="vertical"
+        android:focusable="true"
+        android:focusableInTouchMode="true"
         android:background="#0B0C0E">
 
         <!-- Floating Minimal Liquid Glass Top Bar (54dp on Home -> 46dp on Websites) -->
@@ -237,6 +239,15 @@
         </LinearLayout>
 
     </LinearLayout>
+
+    <!-- Hardware-Accelerated Embedded Fullscreen Tab Switcher Overlay (120Hz Smooth) -->
+    <FrameLayout
+        android:id="@+id/tabSwitcherOverlay"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:clickable="true"
+        android:focusable="true"
+        android:visibility="gone" />
 
     <!-- Dedicated Fullscreen HTML5 Video Layer (YouTube / Movies) -->
     <FrameLayout

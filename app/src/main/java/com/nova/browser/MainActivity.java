@@ -46,6 +46,7 @@ import android.text.TextWatcher;
 import android.util.Base64;
 import android.view.Gravity;
 import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
@@ -112,6 +113,7 @@ import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.regex.Matcher;
@@ -122,7 +124,7 @@ public class MainActivity extends AppCompatActivity {
     private static final String DEV_NAME = "Shah Alam Laskar";
     private static final String DEV_EMAIL = "shahalamlaskar.official@gmail.com";
     private static final String DEV_GITHUB = "https://github.com/shahalamlaskarofficial";
-    private static final String APP_VERSION = "5.0";
+    private static final String APP_VERSION = "5.1";
     private static final int MAX_SYNCED_DOMAINS = 240000;
     private static final int MAX_HOST_CACHE = 2048;
     private static final int MAX_HISTORY_ITEMS = 150;
@@ -819,7 +821,8 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    private FrameLayout webContainer, fullscreenVideoContainer;
+    private FrameLayout webContainer, fullscreenVideoContainer, tabSwitcherOverlay;
+    private final AtomicInteger suggestSeq = new AtomicInteger(0);
     private EditText etUrl, etFind;
     private ProgressBar progressBar;
     private ImageButton btnShield, btnMenu, btnFindClose;
@@ -1092,6 +1095,7 @@ public class MainActivity extends AppCompatActivity {
         layoutSuggestions = findViewById(R.id.layoutSuggestions);
         webContainer = findViewById(R.id.webContainer);
         fullscreenVideoContainer = findViewById(R.id.fullscreenVideoContainer);
+        tabSwitcherOverlay = findViewById(R.id.tabSwitcherOverlay);
         etUrl = findViewById(R.id.etUrl);
         etFind = findViewById(R.id.etFind);
         progressBar = findViewById(R.id.progressBar);
@@ -1131,8 +1135,9 @@ public class MainActivity extends AppCompatActivity {
         etUrl.setOnEditorActionListener((v, actionId, event) -> {
             if (actionId == EditorInfo.IME_ACTION_GO ||
                 (event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER)) {
-                hideSuggestions();
-                loadUserInput(etUrl.getText().toString().trim());
+                String typed = etUrl.getText().toString().trim();
+                clearAddressBarFocus();
+                loadUserInput(typed);
                 return true;
             }
             return false;
@@ -1224,6 +1229,10 @@ public class MainActivity extends AppCompatActivity {
             public void handleOnBackPressed() {
                 if (customVideoView != null) {
                     exitFullscreenVideo();
+                    return;
+                }
+                if (tabSwitcherOverlay != null && tabSwitcherOverlay.getVisibility() == View.VISIBLE) {
+                    closeTabSwitcherOverlay();
                     return;
                 }
                 if (layoutSuggestions.getVisibility() == View.VISIBLE) {
@@ -1318,6 +1327,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void hideSuggestions() {
+        suggestSeq.incrementAndGet();
         if (pendingSuggestRunnable != null) {
             uiHandler.removeCallbacks(pendingSuggestRunnable);
             pendingSuggestRunnable = null;
@@ -1328,13 +1338,25 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    private void scheduleAutocompleteSuggestions(String query) {
-        if (pendingSuggestRunnable != null) uiHandler.removeCallbacks(pendingSuggestRunnable);
-        pendingSuggestRunnable = () -> fetchAndRenderSuggestions(query);
-        uiHandler.postDelayed(pendingSuggestRunnable, 180);
+    private void clearAddressBarFocus() {
+        hideSuggestions();
+        if (etUrl != null) etUrl.clearFocus();
+        if (rootLayout != null) rootLayout.requestFocus();
+        InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+        if (imm != null && etUrl != null) {
+            imm.hideSoftInputFromWindow(etUrl.getWindowToken(), 0);
+        }
     }
 
-    private void fetchAndRenderSuggestions(String query) {
+    private void scheduleAutocompleteSuggestions(String query) {
+        if (pendingSuggestRunnable != null) uiHandler.removeCallbacks(pendingSuggestRunnable);
+        final int seq = suggestSeq.incrementAndGet();
+        pendingSuggestRunnable = () -> fetchAndRenderSuggestions(query, seq);
+        uiHandler.postDelayed(pendingSuggestRunnable, 170);
+    }
+
+    private void fetchAndRenderSuggestions(String query, int reqId) {
+        if (reqId != suggestSeq.get() || !etUrl.hasFocus()) return;
         final String lowerQ = query.toLowerCase(Locale.US);
         final List<String[]> localMatches = new ArrayList<>();
 
@@ -1348,30 +1370,27 @@ public class MainActivity extends AppCompatActivity {
                 if (localMatches.size() >= 2) break;
             }
         }
-        Set<String> history = prefs.getStringSet("history", new HashSet<>());
-        for (String h : history) {
-            if (h.toLowerCase(Locale.US).contains(lowerQ)) {
-                int sep = h.lastIndexOf(" | ");
-                String label = sep != -1 ? h.substring(0, sep) : h;
-                int br = label.indexOf("] ");
-                if (br != -1) label = label.substring(br + 2);
-                String url = sep != -1 ? h.substring(sep + 3) : h;
-                localMatches.add(new String[]{"HISTORY", label, url});
+        for (String[] h : loadChronologicalHistory()) {
+            String t = h[0];
+            String u = h[1];
+            if (t.toLowerCase(Locale.US).contains(lowerQ) || u.toLowerCase(Locale.US).contains(lowerQ)) {
+                localMatches.add(new String[]{"HISTORY", t, u});
                 if (localMatches.size() >= 4) break;
             }
         }
 
-        if (!localMatches.isEmpty()) {
-            renderSuggestionDropdown(query, localMatches);
+        if (!localMatches.isEmpty() && reqId == suggestSeq.get() && etUrl.hasFocus()) {
+            renderSuggestionDropdown(localMatches);
         }
 
         BG_EXECUTOR.submit(() -> {
+            if (reqId != suggestSeq.get()) return;
             List<String[]> combined = new ArrayList<>(localMatches);
             try {
                 String api = "https://suggestqueries.google.com/complete/search?client=firefox&q=" + Uri.encode(query);
                 HttpURLConnection conn = (HttpURLConnection) new URL(api).openConnection();
-                conn.setConnectTimeout(3500);
-                conn.setReadTimeout(3500);
+                conn.setConnectTimeout(3000);
+                conn.setReadTimeout(3000);
                 conn.setRequestProperty("User-Agent", "Mozilla/5.0");
                 if (conn.getResponseCode() == 200) {
                     StringBuilder sb = new StringBuilder();
@@ -1392,23 +1411,28 @@ public class MainActivity extends AppCompatActivity {
             } catch (Exception ignored) {}
 
             uiHandler.post(() -> {
-                if (etUrl.hasFocus() && query.equals(etUrl.getText().toString().trim())) {
-                    renderSuggestionDropdown(query, combined);
+                if (reqId == suggestSeq.get()
+                        && etUrl.hasFocus()
+                        && query.equals(etUrl.getText().toString().trim())) {
+                    renderSuggestionDropdown(combined);
                 }
             });
         });
     }
 
-    private void renderSuggestionDropdown(String query, List<String[]> items) {
-        if (items.isEmpty()) {
+    private void renderSuggestionDropdown(List<String[]> items) {
+        if (items.isEmpty() || !etUrl.hasFocus()) {
             layoutSuggestions.setVisibility(View.GONE);
             return;
         }
         StudioPalette pal = getPalette();
         layoutSuggestions.removeAllViews();
-        layoutSuggestions.setBackground(makeGlassDrawable(pal.modalTop, pal.modalBot, pal.modalRim, 16, 1));
+        // High-opacity studio surface so webpage text never bleeds through
+        int solidTop = pal.isLight ? Color.parseColor("#FCFFFFFF") : Color.parseColor("#FC13151B");
+        int solidBot = pal.isLight ? Color.parseColor("#FCF5F6F8") : Color.parseColor("#FC0E1015");
+        layoutSuggestions.setBackground(makeGlassDrawable(solidTop, solidBot, pal.modalRim, 16, 1));
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-            layoutSuggestions.setElevation(dp(8));
+            layoutSuggestions.setElevation(dp(10));
         }
 
         for (int i = 0; i < items.size(); i++) {
@@ -1419,7 +1443,7 @@ public class MainActivity extends AppCompatActivity {
             LinearLayout row = new LinearLayout(this);
             row.setOrientation(LinearLayout.HORIZONTAL);
             row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setPadding(dp(10), dp(9), dp(10), dp(9));
+            row.setPadding(dp(10), dp(10), dp(10), dp(10));
 
             int icType = "BOOKMARK".equals(type) ? IC_STAR : ("HISTORY".equals(type) ? IC_HISTORY : IC_SEARCH);
             ImageView iv = new ImageView(this);
@@ -1434,7 +1458,7 @@ public class MainActivity extends AppCompatActivity {
             TextView tvTitle = new TextView(this);
             tvTitle.setText(title);
             tvTitle.setTextColor(pal.textPrimary);
-            tvTitle.setTextSize(13f);
+            tvTitle.setTextSize(13.5f);
             tvTitle.setSingleLine(true);
             tvTitle.setEllipsize(TextUtils.TruncateAt.END);
             textCol.addView(tvTitle);
@@ -1451,8 +1475,7 @@ public class MainActivity extends AppCompatActivity {
 
             row.addView(textCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
             row.setOnClickListener(v -> {
-                hideSuggestions();
-                etUrl.clearFocus();
+                clearAddressBarFocus();
                 loadUserInput(target);
             });
             layoutSuggestions.addView(row);
@@ -1695,6 +1718,36 @@ public class MainActivity extends AppCompatActivity {
         return b;
     }
 
+    private LinearLayout createCenteredActionPill(String text, int iconType, boolean primary) {
+        StudioPalette pal = getPalette();
+        int topCol = primary ? pal.primaryBtnTop : pal.pillTop;
+        int botCol = primary ? pal.primaryBtnBot : pal.pillBot;
+        int textCol = primary ? pal.primaryBtnText : pal.textPrimary;
+
+        LinearLayout pill = new LinearLayout(this);
+        pill.setOrientation(LinearLayout.HORIZONTAL);
+        pill.setGravity(Gravity.CENTER);
+        pill.setBackground(makeGlassDrawable(topCol, botCol, pal.pillRim, 12, 1));
+        pill.setPadding(dp(12), 0, dp(12), 0);
+
+        if (iconType > 0) {
+            ImageView iv = new ImageView(this);
+            iv.setImageDrawable(icon(iconType, textCol, 16));
+            LinearLayout.LayoutParams ivLp = new LinearLayout.LayoutParams(dp(16), dp(16));
+            ivLp.setMargins(0, 0, dp(7), 0);
+            pill.addView(iv, ivLp);
+        }
+
+        TextView tv = new TextView(this);
+        tv.setText(text);
+        tv.setTextColor(textCol);
+        tv.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        tv.setTextSize(13f);
+        tv.setSingleLine(true);
+        pill.addView(tv);
+        return pill;
+    }
+
     private LinearLayout createModalHeader(String title, int iconType, Runnable onClose) {
         StudioPalette pal = getPalette();
         LinearLayout hdr = new LinearLayout(this);
@@ -1718,6 +1771,7 @@ public class MainActivity extends AppCompatActivity {
         hdr.addView(tvTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         ImageButton btnX = new ImageButton(this);
+        btnX.setPadding(0, 0, 0, 0);
         btnX.setImageDrawable(icon(IC_CLOSE, pal.textSecondary, 16));
         btnX.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
         btnX.setBackground(makeGlassDrawable(pal.pillTop, pal.pillBot, pal.pillRim, 11, 1));
@@ -1754,13 +1808,26 @@ public class MainActivity extends AppCompatActivity {
         dialog.setContentView(wrap);
         if (dialog.getWindow() != null) {
             dialog.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            dialog.getWindow().setWindowAnimations(0);
             int h = tall
                     ? (int) (getResources().getDisplayMetrics().heightPixels * 0.82f)
                     : ViewGroup.LayoutParams.WRAP_CONTENT;
             dialog.getWindow().setLayout(ViewGroup.LayoutParams.MATCH_PARENT, h);
             dialog.getWindow().setDimAmount(0.66f);
         }
+        outer.setAlpha(0f);
+        outer.setScaleX(0.96f);
+        outer.setScaleY(0.96f);
+        outer.setTranslationY(dp(12));
         dialog.show();
+        outer.animate()
+                .alpha(1f)
+                .scaleX(1f)
+                .scaleY(1f)
+                .translationY(0f)
+                .setDuration(155)
+                .setInterpolator(new DecelerateInterpolator(1.6f))
+                .start();
     }
 
     // =========================================================================
@@ -1973,16 +2040,44 @@ public class MainActivity extends AppCompatActivity {
         StudioPalette pal = getPalette();
         String currentUrl = (wv != null && !isTabHome(wv) && wv.getUrl() != null) ? wv.getUrl() : "nova://home";
         String host = Uri.parse(currentUrl).getHost();
-        boolean isHome = host == null || host.contains("nova.browser") || "nova://home".equals(currentUrl);
+        final boolean isHome = host == null || host.contains("nova.browser") || "nova://home".equals(currentUrl);
         boolean isHttps = currentUrl.startsWith("https://");
         int rulesLoaded = getTotalActiveRulesCount();
         String lastSync = prefs.getString("shield_last_sync", "Synced");
+        final boolean[] needsReloadOnDismiss = {false};
 
         Dialog dialog = new Dialog(this);
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
 
         LinearLayout outer = createModalOuterContainer();
-        outer.addView(createModalHeader("NOVA Shield v6  •  " + getShieldModeShortLabel(), IC_SHIELD, dialog::dismiss));
+
+        // Custom Header with live-updatable title reference (no modal recreation!)
+        LinearLayout hdr = new LinearLayout(this);
+        hdr.setOrientation(LinearLayout.HORIZONTAL);
+        hdr.setGravity(Gravity.CENTER_VERTICAL);
+        hdr.setPadding(dp(2), 0, dp(2), dp(10));
+
+        ImageView ivShield = new ImageView(this);
+        ivShield.setImageDrawable(icon(IC_SHIELD, Color.parseColor(pal.accentHex), 19));
+        LinearLayout.LayoutParams ivLp = new LinearLayout.LayoutParams(dp(22), dp(22));
+        ivLp.setMargins(0, 0, dp(9), 0);
+        hdr.addView(ivShield, ivLp);
+
+        TextView tvModalTitle = new TextView(this);
+        tvModalTitle.setText("NOVA Shield v6  •  " + getShieldModeShortLabel());
+        tvModalTitle.setTextColor(pal.textPrimary);
+        tvModalTitle.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        tvModalTitle.setTextSize(16.5f);
+        hdr.addView(tvModalTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        ImageButton btnX = new ImageButton(this);
+        btnX.setPadding(0, 0, 0, 0);
+        btnX.setImageDrawable(icon(IC_CLOSE, pal.textSecondary, 16));
+        btnX.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        btnX.setBackground(makeGlassDrawable(pal.pillTop, pal.pillBot, pal.pillRim, 11, 1));
+        btnX.setOnClickListener(v -> dialog.dismiss());
+        hdr.addView(btnX, new LinearLayout.LayoutParams(dp(34), dp(34)));
+        outer.addView(hdr);
 
         ScrollView sc = new ScrollView(this);
         sc.setVerticalScrollBarEnabled(false);
@@ -1990,12 +2085,9 @@ public class MainActivity extends AppCompatActivity {
         body.setOrientation(LinearLayout.VERTICAL);
         sc.addView(body);
 
-        // 1. Master Status + Equal 3-Segment Mode Bar (Standard | Strict | Extreme)
+        // 1. Master Status + Hardware-Accelerated Sliding 3-Segment Mode Bar
         LinearLayout masterCard = createGlassCard();
         TextView tvStatus = new TextView(this);
-        tvStatus.setText(isAdBlockEnabled
-                ? "ACTIVE  •  " + String.format(Locale.US, "%,d", rulesLoaded) + " Filter Rules"
-                : "PAUSED  •  Filtering Disabled");
         tvStatus.setTextColor(Color.parseColor(isAdBlockEnabled ? pal.statusSuccessHex : pal.statusDangerHex));
         tvStatus.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
         tvStatus.setTextSize(13.5f);
@@ -2013,48 +2105,39 @@ public class MainActivity extends AppCompatActivity {
 
         masterCard.addView(makeSectionLabel("PROTECTION MODE"));
 
-        LinearLayout segWrap = new LinearLayout(this);
-        segWrap.setOrientation(LinearLayout.HORIZONTAL);
-        segWrap.setPadding(dp(3), dp(3), dp(3), dp(3));
-        segWrap.setBackground(makeGlassDrawable(pal.inputTop, pal.inputBot, pal.inputRim, 13, 1));
+        // Sliding Pill Segmented Control (zero flicker, smooth 120Hz translationX glide)
+        FrameLayout segFrame = new FrameLayout(this);
+        segFrame.setPadding(dp(3), dp(3), dp(3), dp(3));
+        segFrame.setBackground(makeGlassDrawable(pal.inputTop, pal.inputBot, pal.inputRim, 13, 1));
         LinearLayout.LayoutParams segLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(40));
         segLp.setMargins(0, 0, 0, dp(10));
 
+        final View sliderPill = new View(this);
+        sliderPill.setBackground(makeGlassDrawable(pal.primaryBtnTop, pal.primaryBtnBot, pal.pillRim, 10, 1));
+        segFrame.addView(sliderPill, new FrameLayout.LayoutParams(dp(90), ViewGroup.LayoutParams.MATCH_PARENT));
+
+        LinearLayout segLabelsRow = new LinearLayout(this);
+        segLabelsRow.setOrientation(LinearLayout.HORIZONTAL);
+        final TextView[] segLabels = new TextView[3];
         String[] modeNames = {"Standard", "Strict", "Extreme"};
         int[] modeVals = {SHIELD_MODE_STANDARD, SHIELD_MODE_STRICT, SHIELD_MODE_EXTREME};
-        for (int i = 0; i < 3; i++) {
-            final int mVal = modeVals[i];
-            boolean selected = isAdBlockEnabled && (shieldMode == mVal);
-            Button segBtn = selected
-                    ? createPrimaryButton(modeNames[i], 0)
-                    : createStyledButton(modeNames[i], 0, Color.TRANSPARENT, Color.TRANSPARENT, Color.TRANSPARENT, pal.textSecondary);
-            segBtn.setTextSize(12f);
-            segBtn.setPadding(0, 0, 0, 0);
-            segBtn.setGravity(Gravity.CENTER);
-            segBtn.setOnClickListener(v -> {
-                applyShieldModePreset(mVal);
-                if (wv != null && !isHome) wv.reload();
-                dialog.dismiss();
-                showOrganizedShieldDashboard();
-            });
-            LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(0, dp(34), 1f);
-            if (i < 2) bLp.setMargins(0, 0, dp(3), 0);
-            segWrap.addView(segBtn, bLp);
-        }
-        masterCard.addView(segWrap, segLp);
 
-        Button btnMaster = isAdBlockEnabled
-                ? createDangerButton("Pause Shield Protection", IC_PAUSE)
-                : createPrimaryButton("Activate Shield Protection", IC_SHIELD);
+        for (int i = 0; i < 3; i++) {
+            TextView tvTab = new TextView(this);
+            tvTab.setText(modeNames[i]);
+            tvTab.setTextSize(12.2f);
+            tvTab.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+            tvTab.setGravity(Gravity.CENTER);
+            segLabels[i] = tvTab;
+            segLabelsRow.addView(tvTab, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+        }
+        segFrame.addView(segLabelsRow, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        masterCard.addView(segFrame, segLp);
+
+        Button btnMaster = createDangerButton("Pause Shield Protection", IC_PAUSE);
         btnMaster.setGravity(Gravity.CENTER);
-        btnMaster.setOnClickListener(v -> {
-            isAdBlockEnabled = !isAdBlockEnabled;
-            prefs.edit().putBoolean("adblock_enabled", isAdBlockEnabled).apply();
-            applyLiquidGlassTheme();
-            if (wv != null && !isHome) wv.reload();
-            dialog.dismiss();
-        });
         masterCard.addView(btnMaster, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(38)));
         body.addView(masterCard);
 
@@ -2072,40 +2155,39 @@ public class MainActivity extends AppCompatActivity {
                 new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         body.addView(statsRow, srLp);
 
-        // 3. Aligned 2x2 Protection Modules Grid
+        // 3. Clean 2x2 Aligned Protection Modules (All updated IN-PLACE, zero dismiss/reopen!)
         LinearLayout modCard = createGlassCard();
         modCard.addView(makeSectionLabel("SHIELD MODULES"));
 
-        addMenuPairRow(modCard,
-            "Pop-Ups: " + (isAggressiveInterstitialBlock ? "ON" : "OFF"), IC_BOLT, () -> {
-                isAggressiveInterstitialBlock = !isAggressiveInterstitialBlock;
-                prefs.edit().putBoolean("aggressive_interstitial", isAggressiveInterstitialBlock).apply();
-                if (wv != null && !isHome) wv.reload();
-                dialog.dismiss();
-                showOrganizedShieldDashboard();
-            },
-            "UTM Clean: " + (isUrlTrackerStrip ? "ON" : "OFF"), IC_LINK, () -> {
-                isUrlTrackerStrip = !isUrlTrackerStrip;
-                prefs.edit().putBoolean("url_tracker_strip", isUrlTrackerStrip).apply();
-                dialog.dismiss();
-                showOrganizedShieldDashboard();
-            });
+        LinearLayout row1 = new LinearLayout(this);
+        row1.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams r1Lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        r1Lp.setMargins(0, 0, 0, dp(7));
 
-        addMenuPairRow(modCard,
-            "Cookies: " + (isCookieBannerBlock ? "ON" : "OFF"), IC_SHIELD, () -> {
-                isCookieBannerBlock = !isCookieBannerBlock;
-                prefs.edit().putBoolean("cookie_banner_block", isCookieBannerBlock).apply();
-                if (wv != null && !isHome) wv.reload();
-                dialog.dismiss();
-                showOrganizedShieldDashboard();
-            },
-            "Anti-FP: " + (isFingerprintProtect ? "ON" : "OFF"), IC_PRIVATE, () -> {
-                isFingerprintProtect = !isFingerprintProtect;
-                prefs.edit().putBoolean("fingerprint_protect", isFingerprintProtect).apply();
-                if (wv != null && !isHome) wv.reload();
-                dialog.dismiss();
-                showOrganizedShieldDashboard();
-            });
+        Button btnPop = createSecondaryButton("", IC_BOLT);
+        LinearLayout.LayoutParams p1Lp = new LinearLayout.LayoutParams(0, dp(39), 1f);
+        p1Lp.setMargins(0, 0, dp(7), 0);
+        row1.addView(btnPop, p1Lp);
+
+        Button btnUtm = createSecondaryButton("", IC_LINK);
+        row1.addView(btnUtm, new LinearLayout.LayoutParams(0, dp(39), 1f));
+        modCard.addView(row1, r1Lp);
+
+        LinearLayout row2 = new LinearLayout(this);
+        row2.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams r2Lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        r2Lp.setMargins(0, 0, 0, dp(7));
+
+        Button btnCookies = createSecondaryButton("", IC_SHIELD);
+        LinearLayout.LayoutParams p2Lp = new LinearLayout.LayoutParams(0, dp(39), 1f);
+        p2Lp.setMargins(0, 0, dp(7), 0);
+        row2.addView(btnCookies, p2Lp);
+
+        Button btnFp = createSecondaryButton("", IC_PRIVATE);
+        row2.addView(btnFp, new LinearLayout.LayoutParams(0, dp(39), 1f));
+        modCard.addView(row2, r2Lp);
 
         TextView tvSources = new TextView(this);
         tvSources.setText("Lists: StevenBlack, OISD Small, HaGeZi Light & Pro, AdAway, Peter Lowe  •  Custom: " + customBlockedDomains.size());
@@ -2114,6 +2196,99 @@ public class MainActivity extends AppCompatActivity {
         tvSources.setPadding(dp(2), dp(2), dp(2), 0);
         modCard.addView(tvSources);
         body.addView(modCard);
+
+        // Helper to update every Shield UI control smoothly IN-PLACE
+        final Runnable[] syncShieldUiRef = new Runnable[1];
+        syncShieldUiRef[0] = () -> {
+            tvModalTitle.setText("NOVA Shield v6  •  " + getShieldModeShortLabel());
+            tvStatus.setText(isAdBlockEnabled
+                    ? "ACTIVE  •  " + String.format(Locale.US, "%,d", getTotalActiveRulesCount()) + " Filter Rules"
+                    : "PAUSED  •  Filtering Disabled");
+            tvStatus.setTextColor(Color.parseColor(isAdBlockEnabled ? pal.statusSuccessHex : pal.statusDangerHex));
+
+            // Update Master Pause/Activate Button in-place
+            if (isAdBlockEnabled) {
+                btnMaster.setText("Pause Shield Protection");
+                btnMaster.setTextColor(pal.dangerBtnText);
+                btnMaster.setBackground(makeGlassDrawable(pal.dangerBtnTop, pal.dangerBtnBot, Color.parseColor("#44EF4444"), 12, 1));
+                btnMaster.setCompoundDrawablesWithIntrinsicBounds(icon(IC_PAUSE, pal.dangerBtnText, 16), null, null, null);
+            } else {
+                btnMaster.setText("Activate Shield Protection");
+                btnMaster.setTextColor(pal.primaryBtnText);
+                btnMaster.setBackground(makeGlassDrawable(pal.primaryBtnTop, pal.primaryBtnBot, pal.pillRim, 12, 1));
+                btnMaster.setCompoundDrawablesWithIntrinsicBounds(icon(IC_SHIELD, pal.primaryBtnText, 16), null, null, null);
+            }
+
+            // Animate Sliding Pill smoothly to selected segment
+            int activeIdx = (shieldMode == SHIELD_MODE_STANDARD) ? 0 : (shieldMode == SHIELD_MODE_EXTREME ? 2 : 1);
+            sliderPill.setAlpha(isAdBlockEnabled ? 1f : 0.25f);
+            for (int i = 0; i < 3; i++) {
+                boolean sel = isAdBlockEnabled && (i == activeIdx);
+                segLabels[i].setTextColor(sel ? pal.primaryBtnText : pal.textSecondary);
+            }
+            int innerW = segFrame.getWidth() - segFrame.getPaddingLeft() - segFrame.getPaddingRight();
+            if (innerW > 0) {
+                int segW = innerW / 3;
+                ViewGroup.LayoutParams lp = sliderPill.getLayoutParams();
+                if (lp.width != segW) {
+                    lp.width = segW;
+                    sliderPill.setLayoutParams(lp);
+                }
+                sliderPill.animate()
+                        .translationX(activeIdx * segW)
+                        .setDuration(175)
+                        .setInterpolator(new DecelerateInterpolator(1.6f))
+                        .start();
+            }
+
+            // Update 4 module toggle pills in-place
+            styleToggleModuleButton(btnPop, "Pop-Ups: " + (isAggressiveInterstitialBlock ? "ON" : "OFF"), IC_BOLT, isAggressiveInterstitialBlock, pal);
+            styleToggleModuleButton(btnUtm, "UTM Clean: " + (isUrlTrackerStrip ? "ON" : "OFF"), IC_LINK, isUrlTrackerStrip, pal);
+            styleToggleModuleButton(btnCookies, "Cookies: " + (isCookieBannerBlock ? "ON" : "OFF"), IC_SHIELD, isCookieBannerBlock, pal);
+            styleToggleModuleButton(btnFp, "Anti-FP: " + (isFingerprintProtect ? "ON" : "OFF"), IC_PRIVATE, isFingerprintProtect, pal);
+        };
+
+        // Wire segmented tabs (in-place glide, zero modal reopen)
+        for (int i = 0; i < 3; i++) {
+            final int mVal = modeVals[i];
+            segLabels[i].setOnClickListener(v -> {
+                applyShieldModePreset(mVal);
+                needsReloadOnDismiss[0] = true;
+                syncShieldUiRef[0].run();
+            });
+        }
+
+        btnMaster.setOnClickListener(v -> {
+            isAdBlockEnabled = !isAdBlockEnabled;
+            prefs.edit().putBoolean("adblock_enabled", isAdBlockEnabled).apply();
+            applyLiquidGlassTheme();
+            needsReloadOnDismiss[0] = true;
+            syncShieldUiRef[0].run();
+        });
+
+        btnPop.setOnClickListener(v -> {
+            isAggressiveInterstitialBlock = !isAggressiveInterstitialBlock;
+            prefs.edit().putBoolean("aggressive_interstitial", isAggressiveInterstitialBlock).apply();
+            needsReloadOnDismiss[0] = true;
+            syncShieldUiRef[0].run();
+        });
+        btnUtm.setOnClickListener(v -> {
+            isUrlTrackerStrip = !isUrlTrackerStrip;
+            prefs.edit().putBoolean("url_tracker_strip", isUrlTrackerStrip).apply();
+            syncShieldUiRef[0].run();
+        });
+        btnCookies.setOnClickListener(v -> {
+            isCookieBannerBlock = !isCookieBannerBlock;
+            prefs.edit().putBoolean("cookie_banner_block", isCookieBannerBlock).apply();
+            needsReloadOnDismiss[0] = true;
+            syncShieldUiRef[0].run();
+        });
+        btnFp.setOnClickListener(v -> {
+            isFingerprintProtect = !isFingerprintProtect;
+            prefs.edit().putBoolean("fingerprint_protect", isFingerprintProtect).apply();
+            needsReloadOnDismiss[0] = true;
+            syncShieldUiRef[0].run();
+        });
 
         // 4. Clean 2-Button Footer
         LinearLayout bottomRow = new LinearLayout(this);
@@ -2166,10 +2341,36 @@ public class MainActivity extends AppCompatActivity {
         dialog.setOnDismissListener(d -> {
             activeShieldStatusTv = null;
             activeShieldSyncBtn = null;
+            if (needsReloadOnDismiss[0] && wv != null && !isHome) {
+                wv.reload();
+            }
             pushLiveStatsToHomeAndShield();
         });
 
+        // Initial placement of slider pill right after layout measure (no jump)
+        segFrame.post(() -> {
+            int innerW = segFrame.getWidth() - segFrame.getPaddingLeft() - segFrame.getPaddingRight();
+            if (innerW > 0) {
+                int segW = innerW / 3;
+                int activeIdx = (shieldMode == SHIELD_MODE_STANDARD) ? 0 : (shieldMode == SHIELD_MODE_EXTREME ? 2 : 1);
+                ViewGroup.LayoutParams lp = sliderPill.getLayoutParams();
+                lp.width = segW;
+                sliderPill.setLayoutParams(lp);
+                sliderPill.setTranslationX(activeIdx * segW);
+            }
+        });
+
+        syncShieldUiRef[0].run();
         showGlassModal(dialog, outer, false);
+    }
+
+    private void styleToggleModuleButton(Button b, String label, int icType, boolean enabled, StudioPalette pal) {
+        b.setText(label);
+        int txtCol = enabled ? pal.textPrimary : pal.textMuted;
+        int strokeCol = enabled ? pal.modalRim : pal.cardRim;
+        b.setTextColor(txtCol);
+        b.setBackground(makeGlassDrawable(pal.pillTop, pal.pillBot, strokeCol, 12, 1));
+        b.setCompoundDrawablesWithIntrinsicBounds(icon(icType, enabled ? Color.parseColor(pal.accentHex) : pal.textMuted, 15), null, null, null);
     }
 
     private void showCustomBlockDomainDialog() {
@@ -2488,6 +2689,7 @@ public class MainActivity extends AppCompatActivity {
         hdr.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
 
         ImageButton btnHdrRefresh = new ImageButton(this);
+        btnHdrRefresh.setPadding(0, 0, 0, 0);
         btnHdrRefresh.setImageDrawable(icon(IC_RELOAD, pal.textPrimary, 16));
         btnHdrRefresh.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
         btnHdrRefresh.setBackground(makeGlassDrawable(pal.pillTop, pal.pillBot, pal.pillRim, 11, 1));
@@ -2496,6 +2698,7 @@ public class MainActivity extends AppCompatActivity {
         hdr.addView(btnHdrRefresh, refLp);
 
         ImageButton btnHdrClose = new ImageButton(this);
+        btnHdrClose.setPadding(0, 0, 0, 0);
         btnHdrClose.setImageDrawable(icon(IC_CLOSE, pal.textSecondary, 16));
         btnHdrClose.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
         btnHdrClose.setBackground(makeGlassDrawable(pal.pillTop, pal.pillBot, pal.pillRim, 11, 1));
@@ -4279,7 +4482,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void captureTabThumbnail(WebView wv) {
-        if (wv == null || wv.getWidth() <= 0 || wv.getHeight() <= 0) return;
+        if (wv == null || isTabHome(wv) || wv.getWidth() <= 0 || wv.getHeight() <= 0) return;
         try {
             int targetW = 240;
             float scale = (float) targetW / wv.getWidth();
@@ -4511,6 +4714,15 @@ public class MainActivity extends AppCompatActivity {
         webView.addJavascriptInterface(new NovaShieldBridge(), "NovaShield");
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, false);
 
+        webView.setOnTouchListener((v, event) -> {
+            if (event.getAction() == MotionEvent.ACTION_DOWN) {
+                if (layoutSuggestions.getVisibility() == View.VISIBLE || etUrl.hasFocus()) {
+                    clearAddressBarFocus();
+                }
+            }
+            return false;
+        });
+
         webView.setOnLongClickListener(v -> {
             WebView.HitTestResult res = webView.getHitTestResult();
             if (res == null) return false;
@@ -4580,6 +4792,8 @@ public class MainActivity extends AppCompatActivity {
                 boolean home = url == null || url.isEmpty() || "about:blank".equals(url) || url.startsWith("https://nova.browser");
                 tabHomeState.put(view, home);
                 if (view == getCurrentWebView()) {
+                    hideSuggestions();
+                    if (etUrl.hasFocus()) etUrl.clearFocus();
                     isOnHomePage = home;
                     pageBlockedCount = 0;
                     if (home) {
@@ -4843,24 +5057,42 @@ public class MainActivity extends AppCompatActivity {
         showGlassModal(dialog, outer, false);
     }
 
+    private void closeTabSwitcherOverlay() {
+        if (tabSwitcherOverlay == null || tabSwitcherOverlay.getVisibility() != View.VISIBLE) return;
+        tabSwitcherOverlay.animate()
+                .alpha(0f)
+                .scaleX(0.97f)
+                .scaleY(0.97f)
+                .setDuration(130)
+                .setInterpolator(new DecelerateInterpolator())
+                .withEndAction(() -> {
+                    tabSwitcherOverlay.setVisibility(View.GONE);
+                    tabSwitcherOverlay.removeAllViews();
+                    clearAddressBarFocus();
+                })
+                .start();
+    }
+
     private void showTabSwitcherDialog() {
+        clearAddressBarFocus();
         WebView currentWv = getCurrentWebView();
-        if (currentWv != null) captureTabThumbnail(currentWv);
+        if (currentWv != null && !isTabHome(currentWv)) {
+            captureTabThumbnail(currentWv);
+        }
 
         StudioPalette pal = getPalette();
-        Dialog dialog = new Dialog(this, android.R.style.Theme_Translucent_NoTitleBar);
-        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        tabSwitcherOverlay.removeAllViews();
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(pal.bgTop);
-        root.setPadding(dp(12), dp(14), dp(12), dp(14));
+        root.setPadding(dp(12), dp(12), dp(12), dp(12));
 
-        // Top Bar: Tabs + Count + Private Badge + Close All + Close Switcher
+        // Top Header: Tabs + Live Count Pill + Private Badge + Close All + Close X
         LinearLayout topHdr = new LinearLayout(this);
         topHdr.setOrientation(LinearLayout.HORIZONTAL);
         topHdr.setGravity(Gravity.CENTER_VERTICAL);
-        topHdr.setPadding(dp(4), dp(4), dp(4), dp(14));
+        topHdr.setPadding(dp(4), dp(2), dp(4), dp(12));
 
         TextView tvTitle = new TextView(this);
         tvTitle.setText("Tabs");
@@ -4899,67 +5131,32 @@ public class MainActivity extends AppCompatActivity {
 
         topHdr.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
 
-        if (tabs.size() > 1) {
-            Button btnCloseAll = createDangerButton("Close All", 0);
-            btnCloseAll.setTextSize(11.5f);
-            btnCloseAll.setPadding(dp(11), 0, dp(11), 0);
-            LinearLayout.LayoutParams caLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34));
-            caLp.setMargins(0, 0, dp(8), 0);
-            btnCloseAll.setOnClickListener(v -> {
-                for (int i = tabs.size() - 1; i >= 0; i--) {
-                    WebView r = tabs.remove(i);
-                    Bitmap bmp = tabThumbnails.remove(r);
-                    if (bmp != null && !bmp.isRecycled()) bmp.recycle();
-                    tabHomeState.remove(r);
-                    r.stopLoading();
-                    r.removeAllViews();
-                    r.destroy();
-                }
-                createNewTab("nova://home", true);
-                dialog.dismiss();
-            });
-            topHdr.addView(btnCloseAll, caLp);
-        }
+        Button btnCloseAll = createDangerButton("Close All", 0);
+        btnCloseAll.setTextSize(11.5f);
+        btnCloseAll.setPadding(dp(11), 0, dp(11), 0);
+        btnCloseAll.setVisibility(tabs.size() > 1 ? View.VISIBLE : View.GONE);
+        LinearLayout.LayoutParams caLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34));
+        caLp.setMargins(0, 0, dp(8), 0);
+        topHdr.addView(btnCloseAll, caLp);
 
         ImageButton btnDone = new ImageButton(this);
+        btnDone.setPadding(0, 0, 0, 0);
         btnDone.setImageDrawable(icon(IC_CLOSE, pal.textPrimary, 17));
         btnDone.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
         btnDone.setBackground(makeGlassDrawable(pal.pillTop, pal.pillBot, pal.pillRim, 11, 1));
-        btnDone.setOnClickListener(v -> dialog.dismiss());
+        btnDone.setOnClickListener(v -> closeTabSwitcherOverlay());
         topHdr.addView(btnDone, new LinearLayout.LayoutParams(dp(36), dp(36)));
         root.addView(topHdr);
 
-        // 2-Column Visual Preview Grid
+        // Scrollable 2-Column Visual Grid (Updated IN-PLACE with zero flicker!)
         ScrollView sc = new ScrollView(this);
         sc.setVerticalScrollBarEnabled(false);
         LinearLayout gridRows = new LinearLayout(this);
         gridRows.setOrientation(LinearLayout.VERTICAL);
         sc.addView(gridRows);
-
-        for (int i = 0; i < tabs.size(); i += 2) {
-            LinearLayout row = new LinearLayout(this);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            rLp.setMargins(0, 0, 0, dp(10));
-
-            for (int col = 0; col < 2; col++) {
-                int idx = i + col;
-                if (idx < tabs.size()) {
-                    LinearLayout card = buildTabPreviewCard(idx, dialog);
-                    LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(0, dp(215), 1f);
-                    if (col == 0) cardLp.setMargins(0, 0, dp(10), 0);
-                    row.addView(card, cardLp);
-                } else {
-                    row.addView(new View(this), new LinearLayout.LayoutParams(0, dp(215), 1f));
-                }
-            }
-            gridRows.addView(row, rLp);
-        }
-
         root.addView(sc, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        // Floating Bottom Action Bar
+        // Floating Bottom Action Bar with Properly Centered Icons + Labels
         LinearLayout dock = new LinearLayout(this);
         dock.setOrientation(LinearLayout.HORIZONTAL);
         dock.setGravity(Gravity.CENTER_VERTICAL);
@@ -4969,47 +5166,102 @@ public class MainActivity extends AppCompatActivity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         dockLp.setMargins(0, dp(10), 0, 0);
 
-        Button btnNewTab = createPrimaryButton("New Tab", IC_PLUS);
-        btnNewTab.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams ntLp = new LinearLayout.LayoutParams(0, dp(40), 1.3f);
+        LinearLayout btnNewTab = createCenteredActionPill("New Tab", IC_PLUS, true);
+        LinearLayout.LayoutParams ntLp = new LinearLayout.LayoutParams(0, dp(42), 1.3f);
         ntLp.setMargins(0, 0, dp(8), 0);
         btnNewTab.setOnClickListener(v -> {
-            dialog.dismiss();
+            closeTabSwitcherOverlay();
             createNewTab("nova://home", true);
         });
         dock.addView(btnNewTab, ntLp);
 
-        Button btnPriv = createSecondaryButton(isIncognito ? "Private: ON" : "Private", IC_PRIVATE);
-        btnPriv.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams pvLp = new LinearLayout.LayoutParams(0, dp(40), 1f);
+        LinearLayout btnPriv = createCenteredActionPill(isIncognito ? "Private: ON" : "Private", IC_PRIVATE, false);
+        LinearLayout.LayoutParams pvLp = new LinearLayout.LayoutParams(0, dp(42), 1f);
         if (!closedTabs.isEmpty()) pvLp.setMargins(0, 0, dp(8), 0);
         btnPriv.setOnClickListener(v -> {
-            dialog.dismiss();
+            closeTabSwitcherOverlay();
             toggleIncognitoMode();
         });
         dock.addView(btnPriv, pvLp);
 
         if (!closedTabs.isEmpty()) {
-            Button btnReopen = createSecondaryButton("Reopen", IC_RELOAD);
-            btnReopen.setGravity(Gravity.CENTER);
+            LinearLayout btnReopen = createCenteredActionPill("Reopen", IC_RELOAD, false);
             btnReopen.setOnClickListener(v -> {
-                dialog.dismiss();
+                closeTabSwitcherOverlay();
                 createNewTab(closedTabs.remove(0), true);
             });
-            dock.addView(btnReopen, new LinearLayout.LayoutParams(0, dp(40), 0.9f));
+            dock.addView(btnReopen, new LinearLayout.LayoutParams(0, dp(42), 0.9f));
         }
-
         root.addView(dock, dockLp);
 
-        dialog.setContentView(root);
-        if (dialog.getWindow() != null) {
-            dialog.getWindow().setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
-            dialog.getWindow().setStatusBarColor(pal.bgTop);
-        }
-        dialog.show();
+        final Runnable[] rebuildGridRef = new Runnable[1];
+        rebuildGridRef[0] = () -> {
+            tvCount.setText(String.valueOf(tabs.size()));
+            btnCloseAll.setVisibility(tabs.size() > 1 ? View.VISIBLE : View.GONE);
+            gridRows.removeAllViews();
+
+            for (int i = 0; i < tabs.size(); i += 2) {
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                rLp.setMargins(0, 0, 0, dp(10));
+
+                for (int col = 0; col < 2; col++) {
+                    int idx = i + col;
+                    if (idx < tabs.size()) {
+                        LinearLayout card = buildTabPreviewCard(idx, rebuildGridRef[0]);
+                        LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(0, dp(208), 1f);
+                        if (col == 0) cardLp.setMargins(0, 0, dp(10), 0);
+                        row.addView(card, cardLp);
+                    } else {
+                        row.addView(new View(this), new LinearLayout.LayoutParams(0, dp(208), 1f));
+                    }
+                }
+                gridRows.addView(row, rLp);
+            }
+        };
+
+        btnCloseAll.setOnClickListener(v -> {
+            closeTabSwitcherOverlay();
+            List<WebView> toDestroy = new ArrayList<>(tabs);
+            tabs.clear();
+            for (WebView r : toDestroy) {
+                Bitmap bmp = tabThumbnails.remove(r);
+                if (bmp != null && !bmp.isRecycled()) bmp.recycle();
+                tabHomeState.remove(r);
+            }
+            createNewTab("nova://home", true);
+            // Destroy old WebViews right after animation frame so UI never freezes
+            uiHandler.postDelayed(() -> {
+                for (WebView r : toDestroy) {
+                    try {
+                        r.stopLoading();
+                        r.removeAllViews();
+                        r.destroy();
+                    } catch (Exception ignored) {}
+                }
+            }, 160);
+        });
+
+        rebuildGridRef[0].run();
+
+        tabSwitcherOverlay.addView(root, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        tabSwitcherOverlay.setVisibility(View.VISIBLE);
+        tabSwitcherOverlay.setAlpha(0f);
+        tabSwitcherOverlay.setScaleX(0.96f);
+        tabSwitcherOverlay.setScaleY(0.96f);
+        tabSwitcherOverlay.animate()
+                .alpha(1f)
+                .scaleX(1f)
+                .scaleY(1f)
+                .setDuration(150)
+                .setInterpolator(new DecelerateInterpolator(1.6f))
+                .start();
     }
 
-    private LinearLayout buildTabPreviewCard(int index, Dialog parentDialog) {
+    private LinearLayout buildTabPreviewCard(int index, Runnable onGridRefresh) {
         StudioPalette pal = getPalette();
         WebView wv = tabs.get(index);
         boolean isActive = (index == currentTabIndex);
@@ -5055,23 +5307,34 @@ public class MainActivity extends AppCompatActivity {
         tvTitle.setEllipsize(TextUtils.TruncateAt.END);
         hdr.addView(tvTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
+        // Explicit zero padding so the drawn X icon is razor-sharp and never clipped into a dot!
         ImageButton btnX = new ImageButton(this);
-        btnX.setImageDrawable(icon(IC_CLOSE, pal.textSecondary, 13));
+        btnX.setPadding(0, 0, 0, 0);
+        btnX.setImageDrawable(icon(IC_CLOSE, pal.textPrimary, 13));
         btnX.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
-        btnX.setBackground(makeGlassDrawable(pal.pillTop, pal.pillBot, Color.TRANSPARENT, 8, 0));
+        btnX.setBackground(makeGlassDrawable(pal.pillTop, pal.pillBot, pal.pillRim, 8, 1));
         btnX.setOnClickListener(v -> {
-            closeTab(index);
-            parentDialog.dismiss();
-            if (!tabs.isEmpty()) showTabSwitcherDialog();
+            card.animate()
+                    .alpha(0f)
+                    .scaleX(0.88f)
+                    .scaleY(0.88f)
+                    .setDuration(105)
+                    .withEndAction(() -> {
+                        int liveIdx = tabs.indexOf(wv);
+                        if (liveIdx != -1) closeTab(liveIdx);
+                        onGridRefresh.run();
+                    })
+                    .start();
         });
-        hdr.addView(btnX, new LinearLayout.LayoutParams(dp(24), dp(24)));
+        hdr.addView(btnX, new LinearLayout.LayoutParams(dp(26), dp(26)));
         card.addView(hdr);
 
+        // Zero-Lag Preview Box: Lightweight native mini-card for NOVA Home, RGB_565 screenshot for live sites
         FrameLayout previewBox = new FrameLayout(this);
         previewBox.setBackground(makeGlassDrawable(pal.inputTop, pal.inputBot, pal.cardRim, 11, 1));
         previewBox.setPadding(dp(1), dp(1), dp(1), dp(1));
 
-        Bitmap thumb = tabThumbnails.get(wv);
+        Bitmap thumb = isHome ? null : tabThumbnails.get(wv);
         if (thumb != null && !thumb.isRecycled()) {
             ImageView ivThumb = new ImageView(this);
             ivThumb.setImageBitmap(thumb);
@@ -5079,17 +5342,29 @@ public class MainActivity extends AppCompatActivity {
             previewBox.addView(ivThumb, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         } else {
-            LinearLayout placeholder = new LinearLayout(this);
-            placeholder.setOrientation(LinearLayout.VERTICAL);
-            placeholder.setGravity(Gravity.CENTER);
-            TextView tvBig = new TextView(this);
-            tvBig.setText(isHome ? "NOVA" : mono);
-            tvBig.setTextColor(pal.textMuted);
-            tvBig.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
-            tvBig.setTextSize(isHome ? 16f : 24f);
-            tvBig.setLetterSpacing(isHome ? 0.2f : 0f);
-            placeholder.addView(tvBig);
-            previewBox.addView(placeholder, new FrameLayout.LayoutParams(
+            LinearLayout miniHome = new LinearLayout(this);
+            miniHome.setOrientation(LinearLayout.VERTICAL);
+            miniHome.setGravity(Gravity.CENTER);
+            miniHome.setPadding(dp(10), dp(10), dp(10), dp(10));
+
+            TextView tvBrand = new TextView(this);
+            tvBrand.setText(isHome ? "NOVA" : mono);
+            tvBrand.setTextColor(pal.textPrimary);
+            tvBrand.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+            tvBrand.setTextSize(isHome ? 15f : 22f);
+            tvBrand.setLetterSpacing(isHome ? 0.24f : 0f);
+            miniHome.addView(tvBrand);
+
+            TextView tvMiniSub = new TextView(this);
+            tvMiniSub.setText(isHome ? "Start Page" : subtitle);
+            tvMiniSub.setTextColor(pal.textMuted);
+            tvMiniSub.setTextSize(10f);
+            tvMiniSub.setSingleLine(true);
+            tvMiniSub.setEllipsize(TextUtils.TruncateAt.END);
+            tvMiniSub.setPadding(0, dp(4), 0, 0);
+            miniHome.addView(tvMiniSub);
+
+            previewBox.addView(miniHome, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         }
         card.addView(previewBox, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
@@ -5118,8 +5393,9 @@ public class MainActivity extends AppCompatActivity {
         card.addView(foot);
 
         card.setOnClickListener(v -> {
-            parentDialog.dismiss();
-            switchToTab(index);
+            int liveIdx = tabs.indexOf(wv);
+            if (liveIdx != -1) switchToTab(liveIdx);
+            closeTabSwitcherOverlay();
         });
         return card;
     }
@@ -5184,19 +5460,17 @@ public class MainActivity extends AppCompatActivity {
         if (input.isEmpty()) return;
         WebView wv = getCurrentWebView();
         if (wv == null) return;
+        clearAddressBarFocus();
         resetTabNoJsMode(wv);
 
-        InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
-        if (imm != null) imm.hideSoftInputFromWindow(etUrl.getWindowToken(), 0);
-
         if ("nova://home".equalsIgnoreCase(input)) loadNovaHome(wv);
-        else if (input.startsWith("http://") || input.startsWith("https://")) wv.loadUrl(input);
-        else if (input.contains(".") && !input.contains(" ")) wv.loadUrl((isHttpsFirst ? "https://" : "http://") + input);
+        else if (input.startsWith("http://") || input.startsWith("https://")) wv.loadUrl(stripTrackingParameters(input));
+        else if (input.contains(".") && !input.contains(" ")) wv.loadUrl(stripTrackingParameters((isHttpsFirst ? "https://" : "http://") + input));
         else wv.loadUrl(searchEngineUrl + Uri.encode(input));
     }
 
     private void showSearchEngineDialog() {
-        String[] engines = {"Google (Default)", "Brave Search", "Bing", "Startpage (Private)", "DuckDuckGo"};
+        String[] engines = {"Google", "Brave Search", "Bing", "Startpage (Private)", "DuckDuckGo"};
         String[] urls = {
             "https://www.google.com/search?q=", "https://search.brave.com/search?q=",
             "https://www.bing.com/search?q=", "https://www.startpage.com/do/dsearch?query=",
@@ -5204,17 +5478,31 @@ public class MainActivity extends AppCompatActivity {
         };
         String[] names = {"Google", "Brave", "Bing", "Startpage", "DuckDuckGo"};
 
-        new AlertDialog.Builder(this)
-            .setTitle("Select Search Engine")
-            .setItems(engines, (d, which) -> {
-                searchEngineName = names[which];
-                searchEngineUrl = urls[which];
+        Dialog dialog = new Dialog(this);
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout outer = createModalOuterContainer();
+        outer.addView(createModalHeader("Search Engine", IC_SEARCH, dialog::dismiss));
+
+        LinearLayout card = createGlassCard();
+        for (int i = 0; i < engines.length; i++) {
+            final int idx = i;
+            boolean sel = searchEngineName.equals(names[i]);
+            Button b = sel ? createPrimaryButton(engines[i], IC_CHECK) : createSecondaryButton(engines[i], IC_GLOBE);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(40));
+            if (i < engines.length - 1) lp.setMargins(0, 0, 0, dp(7));
+            b.setOnClickListener(v -> {
+                searchEngineName = names[idx];
+                searchEngineUrl = urls[idx];
                 prefs.edit().putString("search_name", searchEngineName).putString("search_url", searchEngineUrl).apply();
                 WebView wv = getCurrentWebView();
                 if (wv != null && isOnHomePage) loadNovaHome(wv);
                 Toast.makeText(this, "Search Engine: " + searchEngineName, Toast.LENGTH_SHORT).show();
-            })
-            .show();
+                dialog.dismiss();
+            });
+            card.addView(b, lp);
+        }
+        outer.addView(card);
+        showGlassModal(dialog, outer, false);
     }
 
     private void toggleDesktopMode() {
@@ -5239,15 +5527,31 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void showZoomDialog() {
-        String[] sizes = {"75% (Small)", "100% (Default)", "125% (Large)", "150% (Extra Large)"};
+        String[] sizes = {"75%  (Compact)", "100%  (Default)", "125%  (Large)", "150%  (Extra Large)"};
         int[] vals = {75, 100, 125, 150};
-        new AlertDialog.Builder(this)
-            .setTitle("Website Font & Zoom Size")
-            .setItems(sizes, (d, which) -> {
-                textZoomPercent = vals[which];
+
+        Dialog dialog = new Dialog(this);
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout outer = createModalOuterContainer();
+        outer.addView(createModalHeader("Text Zoom", IC_BOOK, dialog::dismiss));
+
+        LinearLayout card = createGlassCard();
+        for (int i = 0; i < sizes.length; i++) {
+            final int val = vals[i];
+            boolean sel = (textZoomPercent == val);
+            Button b = sel ? createPrimaryButton(sizes[i], IC_CHECK) : createSecondaryButton(sizes[i], IC_BOOK);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(40));
+            if (i < sizes.length - 1) lp.setMargins(0, 0, 0, dp(7));
+            b.setOnClickListener(v -> {
+                textZoomPercent = val;
                 for (WebView tab : tabs) tab.getSettings().setTextZoom(textZoomPercent);
-            })
-            .show();
+                Toast.makeText(this, "Text Zoom: " + val + "%", Toast.LENGTH_SHORT).show();
+                dialog.dismiss();
+            });
+            card.addView(b, lp);
+        }
+        outer.addView(card);
+        showGlassModal(dialog, outer, false);
     }
 
     private void toggleFullScreen() {
@@ -5262,102 +5566,426 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    private void showBookmarksDialog() {
-        Set<String> saved = new HashSet<>(prefs.getStringSet("bookmarks", new HashSet<>()));
-        List<String> list = new ArrayList<>(saved);
-        list.add(0, "+ Bookmark Current Page");
+    // =========================================================================
+    // REDESIGNED LIQUID GLASS BOOKMARKS & CHRONOLOGICAL BROWSING HISTORY
+    // =========================================================================
 
-        new AlertDialog.Builder(this)
-            .setTitle("NOVA Bookmarks (" + saved.size() + ")")
-            .setItems(list.toArray(new String[0]), (d, which) -> {
-                WebView wv = getCurrentWebView();
-                if (which == 0) {
-                    if (wv != null && !isOnHomePage && wv.getUrl() != null) {
-                        String entry = (wv.getTitle() != null ? wv.getTitle() : "Site") + " | " + wv.getUrl();
-                        saved.add(entry);
-                        prefs.edit().putStringSet("bookmarks", saved).apply();
-                        Toast.makeText(this, "Bookmark saved", Toast.LENGTH_SHORT).show();
+    private void showBookmarksDialog() {
+        StudioPalette pal = getPalette();
+        WebView wv = getCurrentWebView();
+        Dialog dialog = new Dialog(this);
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+
+        LinearLayout outer = createModalOuterContainer();
+        outer.addView(createModalHeader("Bookmarks", IC_STAR, dialog::dismiss));
+
+        Button btnAdd = createPrimaryButton("Bookmark Current Page", IC_PLUS);
+        btnAdd.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams addLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(40));
+        addLp.setMargins(0, 0, 0, dp(10));
+        outer.addView(btnAdd, addLp);
+
+        ScrollView sc = new ScrollView(this);
+        sc.setVerticalScrollBarEnabled(false);
+        LinearLayout listBox = new LinearLayout(this);
+        listBox.setOrientation(LinearLayout.VERTICAL);
+        sc.addView(listBox);
+        outer.addView(sc, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        Button btnClearAll = createDangerButton("Clear All Bookmarks", IC_TRASH);
+        btnClearAll.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(38));
+        cLp.setMargins(0, dp(8), 0, 0);
+        outer.addView(btnClearAll, cLp);
+
+        final Runnable[] renderRef = new Runnable[1];
+        renderRef[0] = () -> {
+            listBox.removeAllViews();
+            Set<String> saved = new HashSet<>(prefs.getStringSet("bookmarks", new HashSet<>()));
+            List<String> items = new ArrayList<>(saved);
+            btnClearAll.setVisibility(items.isEmpty() ? View.GONE : View.VISIBLE);
+
+            if (items.isEmpty()) {
+                LinearLayout empty = createGlassCard();
+                TextView tvE = new TextView(this);
+                tvE.setText("No saved bookmarks yet.\nOpen any webpage and tap Bookmark Current Page above.");
+                tvE.setTextColor(pal.textSecondary);
+                tvE.setTextSize(12.2f);
+                empty.addView(tvE);
+                listBox.addView(empty);
+                return;
+            }
+
+            for (String raw : items) {
+                int sep = raw.lastIndexOf(" | ");
+                String label = sep != -1 ? raw.substring(0, sep) : raw;
+                String url = sep != -1 ? raw.substring(sep + 3) : raw;
+
+                LinearLayout card = createGlassCard();
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+
+                LinearLayout textCol = new LinearLayout(this);
+                textCol.setOrientation(LinearLayout.VERTICAL);
+
+                TextView tvT = new TextView(this);
+                tvT.setText(label);
+                tvT.setTextColor(pal.textPrimary);
+                tvT.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+                tvT.setTextSize(13.2f);
+                tvT.setSingleLine(true);
+                tvT.setEllipsize(TextUtils.TruncateAt.END);
+                textCol.addView(tvT);
+
+                TextView tvU = new TextView(this);
+                tvU.setText(url);
+                tvU.setTextColor(pal.textMuted);
+                tvU.setTextSize(11.2f);
+                tvU.setSingleLine(true);
+                tvU.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+                tvU.setPadding(0, dp(2), 0, 0);
+                textCol.addView(tvU);
+
+                row.addView(textCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                ImageButton btnDel = new ImageButton(this);
+                btnDel.setPadding(0, 0, 0, 0);
+                btnDel.setImageDrawable(icon(IC_CLOSE, pal.textMuted, 13));
+                btnDel.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+                btnDel.setBackground(makeGlassDrawable(pal.pillTop, pal.pillBot, pal.pillRim, 8, 1));
+                LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(dp(28), dp(28));
+                dLp.setMargins(dp(8), 0, 0, 0);
+                btnDel.setOnClickListener(v -> {
+                    Set<String> cur = new HashSet<>(prefs.getStringSet("bookmarks", new HashSet<>()));
+                    cur.remove(raw);
+                    prefs.edit().putStringSet("bookmarks", cur).apply();
+                    renderRef[0].run();
+                });
+                row.addView(btnDel, dLp);
+
+                card.addView(row);
+                card.setOnClickListener(v -> {
+                    dialog.dismiss();
+                    if (wv != null) wv.loadUrl(url);
+                });
+                listBox.addView(card);
+            }
+        };
+
+        btnAdd.setOnClickListener(v -> {
+            if (wv != null && !isOnHomePage && wv.getUrl() != null) {
+                Set<String> cur = new HashSet<>(prefs.getStringSet("bookmarks", new HashSet<>()));
+                String entry = getCleanTabTitle(wv) + " | " + wv.getUrl();
+                cur.add(entry);
+                prefs.edit().putStringSet("bookmarks", cur).apply();
+                Toast.makeText(this, "Bookmark saved", Toast.LENGTH_SHORT).show();
+                renderRef[0].run();
+            } else {
+                Toast.makeText(this, "Open a webpage first", Toast.LENGTH_SHORT).show();
+            }
+        });
+
+        btnClearAll.setOnClickListener(v -> {
+            prefs.edit().remove("bookmarks").apply();
+            Toast.makeText(this, "Bookmarks cleared", Toast.LENGTH_SHORT).show();
+            renderRef[0].run();
+        });
+
+        renderRef[0].run();
+        showGlassModal(dialog, outer, true);
+    }
+
+    // Ordered Chronological History Storage (newest first, migrates legacy HashSet cleanly)
+    private List<String[]> loadChronologicalHistory() {
+        List<String[]> result = new ArrayList<>();
+        synchronized (historyLock) {
+            String rawJson = prefs.getString("history_v5_json", "");
+            if (!rawJson.isEmpty()) {
+                try {
+                    JSONArray arr = new JSONArray(rawJson);
+                    for (int i = 0; i < arr.length(); i++) {
+                        JSONObject o = arr.getJSONObject(i);
+                        result.add(new String[]{
+                                o.optString("title", "Page"),
+                                o.optString("url", ""),
+                                o.optString("time", "")
+                        });
                     }
-                } else {
-                    String item = list.get(which);
-                    int sep = item.lastIndexOf(" | ");
-                    if (wv != null) wv.loadUrl(sep != -1 ? item.substring(sep + 3) : item);
+                    return result;
+                } catch (Exception ignored) {}
+            }
+
+            // One-time migration from legacy unsorted HashSet
+            Set<String> legacy = prefs.getStringSet("history", null);
+            if (legacy != null && !legacy.isEmpty()) {
+                for (String raw : legacy) {
+                    int sep = raw.lastIndexOf(" | ");
+                    String left = sep != -1 ? raw.substring(0, sep) : raw;
+                    String url = sep != -1 ? raw.substring(sep + 3) : raw;
+                    String time = "";
+                    String title = left;
+                    if (left.startsWith("[") && left.contains("] ")) {
+                        int endB = left.indexOf("] ");
+                        time = left.substring(1, endB);
+                        title = left.substring(endB + 2);
+                    }
+                    result.add(new String[]{title, url, time});
                 }
-            })
-            .setNeutralButton("Clear All", (d, w) -> {
-                prefs.edit().remove("bookmarks").apply();
-                Toast.makeText(this, "Bookmarks cleared", Toast.LENGTH_SHORT).show();
-            })
-            .setNegativeButton("Close", null)
-            .show();
+                saveChronologicalHistoryLocked(result);
+                prefs.edit().remove("history").apply();
+            }
+        }
+        return result;
+    }
+
+    private void saveChronologicalHistoryLocked(List<String[]> entries) {
+        try {
+            JSONArray arr = new JSONArray();
+            int limit = Math.min(entries.size(), MAX_HISTORY_ITEMS);
+            for (int i = 0; i < limit; i++) {
+                String[] e = entries.get(i);
+                JSONObject o = new JSONObject();
+                o.put("title", e[0]);
+                o.put("url", e[1]);
+                o.put("time", e[2]);
+                arr.put(o);
+            }
+            prefs.edit().putString("history_v5_json", arr.toString()).apply();
+        } catch (Exception ignored) {}
     }
 
     private void saveToHistoryAsync(String title, String url) {
+        if (url == null || url.isEmpty() || "about:blank".equals(url)) return;
         BG_EXECUTOR.submit(() -> {
             synchronized (historyLock) {
-                Set<String> history = new HashSet<>(prefs.getStringSet("history", new HashSet<>()));
-                if (history.size() >= MAX_HISTORY_ITEMS) {
-                    Iterator<String> it = history.iterator();
-                    if (it.hasNext()) {
-                        it.next();
-                        it.remove();
-                    }
+                List<String[]> list = loadChronologicalHistory();
+                // Avoid consecutive duplicate entries for the same URL
+                if (!list.isEmpty() && url.equals(list.get(0)[1])) {
+                    if (title != null && !title.isEmpty()) list.get(0)[0] = title;
+                    saveChronologicalHistoryLocked(list);
+                    return;
                 }
+                String cleanTitle = (title != null && !title.trim().isEmpty()) ? title.trim() : url;
                 String time = historyDateFormat.format(new Date());
-                history.add("[" + time + "] " + ((title != null && !title.isEmpty()) ? title : url) + " | " + url);
-                prefs.edit().putStringSet("history", history).apply();
+                list.add(0, new String[]{cleanTitle, url, time});
+                if (list.size() > MAX_HISTORY_ITEMS) {
+                    list = new ArrayList<>(list.subList(0, MAX_HISTORY_ITEMS));
+                }
+                saveChronologicalHistoryLocked(list);
             }
         });
     }
 
     private void showHistoryDialog() {
-        Set<String> history = new HashSet<>(prefs.getStringSet("history", new HashSet<>()));
-        List<String> list = new ArrayList<>(history);
-        if (list.isEmpty()) {
-            Toast.makeText(this, "Browsing history is empty", Toast.LENGTH_SHORT).show();
-            return;
-        }
-        new AlertDialog.Builder(this)
-            .setTitle("Browsing History")
-            .setItems(list.toArray(new String[0]), (d, which) -> {
-                String item = list.get(which);
-                int sep = item.lastIndexOf(" | ");
-                if (sep != -1) {
-                    WebView wv = getCurrentWebView();
-                    if (wv != null) wv.loadUrl(item.substring(sep + 3));
+        StudioPalette pal = getPalette();
+        WebView wv = getCurrentWebView();
+        Dialog dialog = new Dialog(this);
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+
+        LinearLayout outer = createModalOuterContainer();
+        outer.addView(createModalHeader("Browsing History", IC_HISTORY, dialog::dismiss));
+
+        // Inline Search History Input
+        EditText etFilter = new EditText(this);
+        etFilter.setHint("Search history...");
+        etFilter.setTextColor(pal.textPrimary);
+        etFilter.setHintTextColor(pal.textMuted);
+        etFilter.setBackground(makeGlassDrawable(pal.inputTop, pal.inputBot, pal.inputRim, 12, 1));
+        etFilter.setPadding(dp(12), dp(9), dp(12), dp(9));
+        etFilter.setSingleLine(true);
+        etFilter.setTextSize(13f);
+        LinearLayout.LayoutParams fLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(39));
+        fLp.setMargins(0, 0, 0, dp(10));
+        outer.addView(etFilter, fLp);
+
+        ScrollView sc = new ScrollView(this);
+        sc.setVerticalScrollBarEnabled(false);
+        LinearLayout listBox = new LinearLayout(this);
+        listBox.setOrientation(LinearLayout.VERTICAL);
+        sc.addView(listBox);
+        outer.addView(sc, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        Button btnClearAll = createDangerButton("Clear All History", IC_TRASH);
+        btnClearAll.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(38));
+        cLp.setMargins(0, dp(8), 0, 0);
+        outer.addView(btnClearAll, cLp);
+
+        final List<String[]> allEntries = new ArrayList<>(loadChronologicalHistory());
+
+        final Runnable[] renderRef = new Runnable[1];
+        renderRef[0] = () -> {
+            listBox.removeAllViews();
+            String q = etFilter.getText().toString().trim().toLowerCase(Locale.US);
+            btnClearAll.setVisibility(allEntries.isEmpty() ? View.GONE : View.VISIBLE);
+
+            int shown = 0;
+            for (int i = 0; i < allEntries.size(); i++) {
+                final String[] item = allEntries.get(i);
+                String title = item[0];
+                String url = item[1];
+                String time = item[2];
+                if (!q.isEmpty()
+                        && !title.toLowerCase(Locale.US).contains(q)
+                        && !url.toLowerCase(Locale.US).contains(q)) {
+                    continue;
                 }
-            })
-            .setNeutralButton("Clear History", (d, w) -> {
-                prefs.edit().remove("history").apply();
-                Toast.makeText(this, "History cleared", Toast.LENGTH_SHORT).show();
-            })
-            .setNegativeButton("Close", null)
-            .show();
+                shown++;
+
+                LinearLayout card = createGlassCard();
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+
+                LinearLayout textCol = new LinearLayout(this);
+                textCol.setOrientation(LinearLayout.VERTICAL);
+
+                LinearLayout titleLine = new LinearLayout(this);
+                titleLine.setOrientation(LinearLayout.HORIZONTAL);
+                titleLine.setGravity(Gravity.CENTER_VERTICAL);
+
+                TextView tvT = new TextView(this);
+                tvT.setText(title);
+                tvT.setTextColor(pal.textPrimary);
+                tvT.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+                tvT.setTextSize(13.2f);
+                tvT.setSingleLine(true);
+                tvT.setEllipsize(TextUtils.TruncateAt.END);
+                titleLine.addView(tvT, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                if (!time.isEmpty()) {
+                    TextView tvTime = new TextView(this);
+                    tvTime.setText(time);
+                    tvTime.setTextColor(pal.textMuted);
+                    tvTime.setTextSize(10f);
+                    tvTime.setPadding(dp(6), 0, 0, 0);
+                    titleLine.addView(tvTime);
+                }
+                textCol.addView(titleLine);
+
+                String host = Uri.parse(url).getHost();
+                TextView tvU = new TextView(this);
+                tvU.setText(host != null ? host + "  •  " + url : url);
+                tvU.setTextColor(pal.textMuted);
+                tvU.setTextSize(11.2f);
+                tvU.setSingleLine(true);
+                tvU.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+                tvU.setPadding(0, dp(3), 0, 0);
+                textCol.addView(tvU);
+
+                row.addView(textCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                ImageButton btnDel = new ImageButton(this);
+                btnDel.setPadding(0, 0, 0, 0);
+                btnDel.setImageDrawable(icon(IC_CLOSE, pal.textMuted, 13));
+                btnDel.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+                btnDel.setBackground(makeGlassDrawable(pal.pillTop, pal.pillBot, pal.pillRim, 8, 1));
+                LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(dp(28), dp(28));
+                dLp.setMargins(dp(8), 0, 0, 0);
+                btnDel.setOnClickListener(v -> {
+                    allEntries.remove(item);
+                    synchronized (historyLock) {
+                        saveChronologicalHistoryLocked(allEntries);
+                    }
+                    renderRef[0].run();
+                });
+                row.addView(btnDel, dLp);
+
+                card.addView(row);
+                card.setOnClickListener(v -> {
+                    dialog.dismiss();
+                    if (wv != null) wv.loadUrl(url);
+                });
+                listBox.addView(card);
+            }
+
+            if (shown == 0) {
+                LinearLayout empty = createGlassCard();
+                TextView tvE = new TextView(this);
+                tvE.setText(allEntries.isEmpty() ? "Browsing history is empty." : "No matching history entries.");
+                tvE.setTextColor(pal.textSecondary);
+                tvE.setTextSize(12.2f);
+                empty.addView(tvE);
+                listBox.addView(empty);
+            }
+        };
+
+        etFilter.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) { renderRef[0].run(); }
+            @Override public void afterTextChanged(Editable s) {}
+        });
+
+        btnClearAll.setOnClickListener(v -> {
+            allEntries.clear();
+            synchronized (historyLock) {
+                prefs.edit().remove("history_v5_json").remove("history").apply();
+            }
+            Toast.makeText(this, "History cleared", Toast.LENGTH_SHORT).show();
+            renderRef[0].run();
+        });
+
+        renderRef[0].run();
+        showGlassModal(dialog, outer, true);
     }
 
     private void shareOrCopyUrl(WebView wv) {
-        if (wv == null || wv.getUrl() == null) return;
-        String url = wv.getUrl();
-        String[] actions = {"Copy Page Link", "Share Website Link", "Generate QR Code for URL"};
-        new AlertDialog.Builder(this)
-            .setTitle("Share & Link Tools")
-            .setItems(actions, (d, which) -> {
-                if (which == 0) {
-                    ClipboardManager cb = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-                    if (cb != null) {
-                        cb.setPrimaryClip(ClipData.newPlainText("NOVA URL", url));
-                        Toast.makeText(this, "Link copied", Toast.LENGTH_SHORT).show();
-                    }
-                } else if (which == 1) {
-                    Intent send = new Intent(Intent.ACTION_SEND);
-                    send.setType("text/plain");
-                    send.putExtra(Intent.EXTRA_TEXT, url);
-                    startActivity(Intent.createChooser(send, "Share via NOVA Browser"));
-                } else {
-                    wv.loadUrl("https://api.qrserver.com/v1/create-qr-code/?size=320x320&data=" + Uri.encode(url));
-                }
-            })
-            .show();
+        if (wv == null || wv.getUrl() == null || isTabHome(wv)) {
+            Toast.makeText(this, "Open a webpage first to share", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        String url = stripTrackingParameters(wv.getUrl());
+        StudioPalette pal = getPalette();
+
+        Dialog dialog = new Dialog(this);
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout outer = createModalOuterContainer();
+        outer.addView(createModalHeader("Share & Link Tools", IC_SHARE, dialog::dismiss));
+
+        TextView tvUrl = new TextView(this);
+        tvUrl.setText(url);
+        tvUrl.setTextColor(pal.textMuted);
+        tvUrl.setTextSize(11.5f);
+        tvUrl.setSingleLine(true);
+        tvUrl.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        tvUrl.setPadding(dp(2), 0, dp(2), dp(10));
+        outer.addView(tvUrl);
+
+        LinearLayout card = createGlassCard();
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(40));
+        lp.setMargins(0, 0, 0, dp(7));
+
+        Button bCopy = createPrimaryButton("Copy Clean Page Link", IC_COPY);
+        bCopy.setOnClickListener(v -> {
+            dialog.dismiss();
+            ClipboardManager cb = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cb != null) {
+                cb.setPrimaryClip(ClipData.newPlainText("NOVA URL", url));
+                Toast.makeText(this, "Clean link copied", Toast.LENGTH_SHORT).show();
+            }
+        });
+        card.addView(bCopy, lp);
+
+        Button bShare = createSecondaryButton("Share via Android Sheet", IC_SHARE);
+        bShare.setOnClickListener(v -> {
+            dialog.dismiss();
+            Intent send = new Intent(Intent.ACTION_SEND);
+            send.setType("text/plain");
+            send.putExtra(Intent.EXTRA_TEXT, url);
+            startActivity(Intent.createChooser(send, "Share via NOVA Browser"));
+        });
+        card.addView(bShare, lp);
+
+        Button bQr = createSecondaryButton("Generate QR Code", IC_IMAGE);
+        bQr.setOnClickListener(v -> {
+            dialog.dismiss();
+            wv.loadUrl("https://api.qrserver.com/v1/create-qr-code/?size=320x320&data=" + Uri.encode(url));
+        });
+        card.addView(bQr, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(40)));
+        outer.addView(card);
+
+        showGlassModal(dialog, outer, false);
     }
 
     private void clearBrowserData(WebView wv) {
@@ -5367,7 +5995,9 @@ public class MainActivity extends AppCompatActivity {
         }
         hostVerdictCache.clear();
         CookieManager.getInstance().removeAllCookies(null);
-        prefs.edit().remove("history").apply();
+        synchronized (historyLock) {
+            prefs.edit().remove("history_v5_json").remove("history").apply();
+        }
         Toast.makeText(this, "Cache, cookies, and history cleared", Toast.LENGTH_SHORT).show();
     }
 }
