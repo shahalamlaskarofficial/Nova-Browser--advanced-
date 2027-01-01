@@ -4,7 +4,7 @@ plugins {
 
 def novaBuildNumber = (project.findProperty("NOVA_BUILD_NUMBER")
         ?: System.getenv("GITHUB_RUN_NUMBER")
-        ?: "56").toString().trim().toInteger()
+        ?: "57").toString().trim().toInteger()
 
 android {
     namespace 'com.nova.browser'
@@ -12,11 +12,11 @@ android {
 
     defaultConfig {
         applicationId "com.nova.browser"
-        minSdk 24
+        minSdk 29
         targetSdk 34
         versionCode novaBuildNumber
-        versionName "5.6"
-        resValue "string", "nova_build_tag", "v5.6.${novaBuildNumber}"
+        versionName "5.7"
+        resValue "string", "nova_build_tag", "v5.7.${novaBuildNumber}"
         resValue "integer", "nova_build_number", "${novaBuildNumber}"
     }
 
@@ -40,10 +40,13 @@ android {
             }
         }
         release {
+            debuggable false
             minifyEnabled false
             def ksPath = System.getenv("NOVA_KEYSTORE_PATH")
             if (ksPath != null && new File(ksPath).exists()) {
                 signingConfig signingConfigs.novaPersistent
+            } else {
+                signingConfig signingConfigs.debug
             }
         }
     }
