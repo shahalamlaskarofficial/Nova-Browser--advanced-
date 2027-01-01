@@ -10,8 +10,8 @@ android {
         applicationId "com.nova.browser"
         minSdk 24
         targetSdk 34
-        versionCode((System.getenv("GITHUB_RUN_NUMBER") ?: "49").toInteger())
-        versionName "4.9"
+        versionCode((System.getenv("GITHUB_RUN_NUMBER") ?: "50").toInteger())
+        versionName "5.0"
     }
 
     signingConfigs {

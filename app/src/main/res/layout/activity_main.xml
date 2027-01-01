@@ -1,216 +1,249 @@
 <?xml version="1.0" encoding="utf-8"?>
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    android:id="@+id/rootLayout"
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/outerFrame"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:orientation="vertical"
     android:background="#0B0C0E">
 
-    <!-- Floating Minimal Liquid Glass Top Bar (54dp on Home -> 46dp on Websites) -->
     <LinearLayout
-        android:id="@+id/topBar"
+        android:id="@+id/rootLayout"
         android:layout_width="match_parent"
-        android:layout_height="54dp"
-        android:layout_marginStart="6dp"
-        android:layout_marginEnd="6dp"
-        android:layout_marginTop="5dp"
-        android:layout_marginBottom="4dp"
-        android:orientation="horizontal"
-        android:gravity="center_vertical"
-        android:paddingStart="6dp"
-        android:paddingEnd="6dp">
+        android:layout_height="match_parent"
+        android:orientation="vertical"
+        android:background="#0B0C0E">
 
-        <ImageButton
-            android:id="@+id/btnShield"
-            android:layout_width="38dp"
-            android:layout_height="38dp"
-            android:scaleType="centerInside"
-            android:padding="9dp"
-            android:contentDescription="NOVA Shield" />
-
-        <EditText
-            android:id="@+id/etUrl"
-            android:layout_width="0dp"
-            android:layout_height="38dp"
-            android:layout_weight="1"
+        <!-- Floating Minimal Liquid Glass Top Bar (54dp on Home -> 46dp on Websites) -->
+        <LinearLayout
+            android:id="@+id/topBar"
+            android:layout_width="match_parent"
+            android:layout_height="54dp"
             android:layout_marginStart="6dp"
             android:layout_marginEnd="6dp"
-            android:hint="Search NOVA or enter URL..."
-            android:textColor="#F4F4F5"
-            android:textColorHint="#71717A"
-            android:fontFamily="sans-serif"
-            android:paddingStart="13dp"
-            android:paddingEnd="13dp"
-            android:singleLine="true"
-            android:imeOptions="actionGo"
-            android:inputType="textUri"
-            android:textSize="13.5sp" />
+            android:layout_marginTop="5dp"
+            android:layout_marginBottom="4dp"
+            android:orientation="horizontal"
+            android:gravity="center_vertical"
+            android:paddingStart="6dp"
+            android:paddingEnd="6dp">
 
-        <Button
-            android:id="@+id/btnTabs"
-            style="?android:attr/borderlessButtonStyle"
-            android:layout_width="38dp"
-            android:layout_height="38dp"
-            android:minWidth="0dp"
-            android:minHeight="0dp"
-            android:layout_marginEnd="5dp"
-            android:text="1"
-            android:fontFamily="sans-serif-medium"
-            android:textColor="#F4F4F5"
-            android:textStyle="bold"
-            android:textSize="13sp"
-            android:padding="0dp" />
+            <ImageButton
+                android:id="@+id/btnShield"
+                android:layout_width="38dp"
+                android:layout_height="38dp"
+                android:scaleType="centerInside"
+                android:padding="9dp"
+                android:contentDescription="NOVA Shield" />
 
-        <ImageButton
-            android:id="@+id/btnMenu"
-            android:layout_width="38dp"
-            android:layout_height="38dp"
-            android:scaleType="centerInside"
-            android:padding="9dp"
-            android:contentDescription="Menu" />
+            <EditText
+                android:id="@+id/etUrl"
+                android:layout_width="0dp"
+                android:layout_height="38dp"
+                android:layout_weight="1"
+                android:layout_marginStart="6dp"
+                android:layout_marginEnd="6dp"
+                android:hint="Search NOVA or enter URL..."
+                android:textColor="#F4F4F5"
+                android:textColorHint="#71717A"
+                android:fontFamily="sans-serif"
+                android:paddingStart="13dp"
+                android:paddingEnd="13dp"
+                android:singleLine="true"
+                android:selectAllOnFocus="true"
+                android:imeOptions="actionGo"
+                android:inputType="textUri"
+                android:textSize="13.5sp" />
+
+            <Button
+                android:id="@+id/btnTabs"
+                style="?android:attr/borderlessButtonStyle"
+                android:layout_width="38dp"
+                android:layout_height="38dp"
+                android:minWidth="0dp"
+                android:minHeight="0dp"
+                android:layout_marginEnd="5dp"
+                android:text="1"
+                android:fontFamily="sans-serif-medium"
+                android:textColor="#F4F4F5"
+                android:textStyle="bold"
+                android:textSize="13sp"
+                android:padding="0dp" />
+
+            <ImageButton
+                android:id="@+id/btnMenu"
+                android:layout_width="38dp"
+                android:layout_height="38dp"
+                android:scaleType="centerInside"
+                android:padding="9dp"
+                android:contentDescription="Menu" />
+        </LinearLayout>
+
+        <!-- Minimal Liquid Glass Find-in-Page Bar -->
+        <LinearLayout
+            android:id="@+id/layoutFind"
+            android:layout_width="match_parent"
+            android:layout_height="44dp"
+            android:layout_marginStart="6dp"
+            android:layout_marginEnd="6dp"
+            android:layout_marginBottom="4dp"
+            android:orientation="horizontal"
+            android:gravity="center_vertical"
+            android:paddingStart="8dp"
+            android:paddingEnd="6dp"
+            android:visibility="gone">
+
+            <EditText
+                android:id="@+id/etFind"
+                android:layout_width="0dp"
+                android:layout_height="34dp"
+                android:layout_weight="1"
+                android:hint="Find in page..."
+                android:textColor="#F4F4F5"
+                android:textColorHint="#71717A"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
+                android:singleLine="true"
+                android:textSize="13sp" />
+
+            <Button
+                android:id="@+id/btnFindNext"
+                style="?android:attr/borderlessButtonStyle"
+                android:layout_width="56dp"
+                android:layout_height="34dp"
+                android:layout_marginStart="4dp"
+                android:text="Next"
+                android:textAllCaps="false"
+                android:textColor="#F4F4F5"
+                android:textStyle="bold"
+                android:textSize="12.5sp" />
+
+            <ImageButton
+                android:id="@+id/btnFindClose"
+                android:layout_width="34dp"
+                android:layout_height="34dp"
+                android:background="@android:color/transparent"
+                android:scaleType="centerInside"
+                android:padding="8dp"
+                android:contentDescription="Close Find" />
+        </LinearLayout>
+
+        <!-- Slim Hairline Progress Bar -->
+        <ProgressBar
+            android:id="@+id/progressBar"
+            style="?android:attr/progressBarStyleHorizontal"
+            android:layout_width="match_parent"
+            android:layout_height="2dp"
+            android:max="100"
+            android:progressTint="#E4E4E7"
+            android:progressBackgroundTint="#1F2229"
+            android:visibility="gone" />
+
+        <!-- Main Webpage Container + Floating Autocomplete Suggestions Overlay -->
+        <FrameLayout
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1">
+
+            <FrameLayout
+                android:id="@+id/webContainer"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent" />
+
+            <LinearLayout
+                android:id="@+id/layoutSuggestions"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:layout_marginEnd="8dp"
+                android:layout_marginTop="2dp"
+                android:orientation="vertical"
+                android:padding="6dp"
+                android:visibility="gone" />
+        </FrameLayout>
+
+        <!-- Floating Minimal Liquid Glass Bottom Dock (54dp on Home -> 46dp on Websites) -->
+        <LinearLayout
+            android:id="@+id/bottomBar"
+            android:layout_width="match_parent"
+            android:layout_height="54dp"
+            android:layout_marginStart="6dp"
+            android:layout_marginEnd="6dp"
+            android:layout_marginTop="4dp"
+            android:layout_marginBottom="5dp"
+            android:orientation="horizontal"
+            android:gravity="center"
+            android:paddingStart="4dp"
+            android:paddingEnd="4dp"
+            android:weightSum="6">
+
+            <ImageButton
+                android:id="@+id/btnBack"
+                android:layout_width="0dp"
+                android:layout_height="38dp"
+                android:layout_weight="1"
+                android:layout_margin="2.5dp"
+                android:scaleType="centerInside"
+                android:padding="9dp"
+                android:contentDescription="Back" />
+
+            <ImageButton
+                android:id="@+id/btnForward"
+                android:layout_width="0dp"
+                android:layout_height="38dp"
+                android:layout_weight="1"
+                android:layout_margin="2.5dp"
+                android:scaleType="centerInside"
+                android:padding="9dp"
+                android:contentDescription="Forward" />
+
+            <ImageButton
+                android:id="@+id/btnReload"
+                android:layout_width="0dp"
+                android:layout_height="38dp"
+                android:layout_weight="1"
+                android:layout_margin="2.5dp"
+                android:scaleType="centerInside"
+                android:padding="9dp"
+                android:contentDescription="Reload" />
+
+            <ImageButton
+                android:id="@+id/btnHome"
+                android:layout_width="0dp"
+                android:layout_height="38dp"
+                android:layout_weight="1"
+                android:layout_margin="2.5dp"
+                android:scaleType="centerInside"
+                android:padding="9dp"
+                android:contentDescription="Home" />
+
+            <ImageButton
+                android:id="@+id/btnBookmarks"
+                android:layout_width="0dp"
+                android:layout_height="38dp"
+                android:layout_weight="1"
+                android:layout_margin="2.5dp"
+                android:scaleType="centerInside"
+                android:padding="9dp"
+                android:contentDescription="Bookmarks" />
+
+            <ImageButton
+                android:id="@+id/btnDownloads"
+                android:layout_width="0dp"
+                android:layout_height="38dp"
+                android:layout_weight="1"
+                android:layout_margin="2.5dp"
+                android:scaleType="centerInside"
+                android:padding="8dp"
+                android:contentDescription="Downloads" />
+        </LinearLayout>
+
     </LinearLayout>
 
-    <!-- Minimal Liquid Glass Find-in-Page Bar -->
-    <LinearLayout
-        android:id="@+id/layoutFind"
+    <!-- Dedicated Fullscreen HTML5 Video Layer (YouTube / Movies) -->
+    <FrameLayout
+        android:id="@+id/fullscreenVideoContainer"
         android:layout_width="match_parent"
-        android:layout_height="44dp"
-        android:layout_marginStart="6dp"
-        android:layout_marginEnd="6dp"
-        android:layout_marginBottom="4dp"
-        android:orientation="horizontal"
-        android:gravity="center_vertical"
-        android:paddingStart="8dp"
-        android:paddingEnd="6dp"
-        android:visibility="gone">
-
-        <EditText
-            android:id="@+id/etFind"
-            android:layout_width="0dp"
-            android:layout_height="34dp"
-            android:layout_weight="1"
-            android:hint="Find in page..."
-            android:textColor="#F4F4F5"
-            android:textColorHint="#71717A"
-            android:paddingStart="12dp"
-            android:paddingEnd="12dp"
-            android:singleLine="true"
-            android:textSize="13sp" />
-
-        <Button
-            android:id="@+id/btnFindNext"
-            style="?android:attr/borderlessButtonStyle"
-            android:layout_width="56dp"
-            android:layout_height="34dp"
-            android:layout_marginStart="4dp"
-            android:text="Next"
-            android:textAllCaps="false"
-            android:textColor="#F4F4F5"
-            android:textStyle="bold"
-            android:textSize="12.5sp" />
-
-        <ImageButton
-            android:id="@+id/btnFindClose"
-            android:layout_width="34dp"
-            android:layout_height="34dp"
-            android:background="@android:color/transparent"
-            android:scaleType="centerInside"
-            android:padding="8dp"
-            android:contentDescription="Close Find" />
-    </LinearLayout>
-
-    <!-- Slim Hairline Progress Bar -->
-    <ProgressBar
-        android:id="@+id/progressBar"
-        style="?android:attr/progressBarStyleHorizontal"
-        android:layout_width="match_parent"
-        android:layout_height="2dp"
-        android:max="100"
-        android:progressTint="#E4E4E7"
-        android:progressBackgroundTint="#1F2229"
+        android:layout_height="match_parent"
+        android:background="#000000"
         android:visibility="gone" />
 
-    <!-- Main Webpage Container -->
-    <FrameLayout
-        android:id="@+id/webContainer"
-        android:layout_width="match_parent"
-        android:layout_height="0dp"
-        android:layout_weight="1" />
-
-    <!-- Floating Minimal Liquid Glass Bottom Dock (54dp on Home -> 46dp on Websites) -->
-    <LinearLayout
-        android:id="@+id/bottomBar"
-        android:layout_width="match_parent"
-        android:layout_height="54dp"
-        android:layout_marginStart="6dp"
-        android:layout_marginEnd="6dp"
-        android:layout_marginTop="4dp"
-        android:layout_marginBottom="5dp"
-        android:orientation="horizontal"
-        android:gravity="center"
-        android:paddingStart="4dp"
-        android:paddingEnd="4dp"
-        android:weightSum="6">
-
-        <ImageButton
-            android:id="@+id/btnBack"
-            android:layout_width="0dp"
-            android:layout_height="38dp"
-            android:layout_weight="1"
-            android:layout_margin="2.5dp"
-            android:scaleType="centerInside"
-            android:padding="9dp"
-            android:contentDescription="Back" />
-
-        <ImageButton
-            android:id="@+id/btnForward"
-            android:layout_width="0dp"
-            android:layout_height="38dp"
-            android:layout_weight="1"
-            android:layout_margin="2.5dp"
-            android:scaleType="centerInside"
-            android:padding="9dp"
-            android:contentDescription="Forward" />
-
-        <ImageButton
-            android:id="@+id/btnReload"
-            android:layout_width="0dp"
-            android:layout_height="38dp"
-            android:layout_weight="1"
-            android:layout_margin="2.5dp"
-            android:scaleType="centerInside"
-            android:padding="9dp"
-            android:contentDescription="Reload" />
-
-        <ImageButton
-            android:id="@+id/btnHome"
-            android:layout_width="0dp"
-            android:layout_height="38dp"
-            android:layout_weight="1"
-            android:layout_margin="2.5dp"
-            android:scaleType="centerInside"
-            android:padding="9dp"
-            android:contentDescription="Home" />
-
-        <ImageButton
-            android:id="@+id/btnBookmarks"
-            android:layout_width="0dp"
-            android:layout_height="38dp"
-            android:layout_weight="1"
-            android:layout_margin="2.5dp"
-            android:scaleType="centerInside"
-            android:padding="9dp"
-            android:contentDescription="Bookmarks" />
-
-        <ImageButton
-            android:id="@+id/btnDownloads"
-            android:layout_width="0dp"
-            android:layout_height="38dp"
-            android:layout_weight="1"
-            android:layout_margin="2.5dp"
-            android:scaleType="centerInside"
-            android:padding="8dp"
-            android:contentDescription="Downloads" />
-    </LinearLayout>
-
-</LinearLayout>
+</FrameLayout>

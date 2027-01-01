@@ -34,7 +34,11 @@ import android.os.Bundle;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
+import android.content.pm.ActivityInfo;
+import android.os.Message;
 import android.provider.MediaStore;
+import android.provider.Settings;
+import android.webkit.ValueCallback;
 import android.text.Editable;
 import android.text.Html;
 import android.text.TextUtils;
@@ -118,8 +122,8 @@ public class MainActivity extends AppCompatActivity {
     private static final String DEV_NAME = "Shah Alam Laskar";
     private static final String DEV_EMAIL = "shahalamlaskar.official@gmail.com";
     private static final String DEV_GITHUB = "https://github.com/shahalamlaskarofficial";
-    private static final String APP_VERSION = "4.9";
-    private static final int MAX_SYNCED_DOMAINS = 195000;
+    private static final String APP_VERSION = "5.0";
+    private static final int MAX_SYNCED_DOMAINS = 240000;
     private static final int MAX_HOST_CACHE = 2048;
     private static final int MAX_HISTORY_ITEMS = 150;
 
@@ -187,6 +191,12 @@ public class MainActivity extends AppCompatActivity {
     private static final int IC_PLUS = 31;
     private static final int IC_CHECK = 32;
     private static final int IC_LINK = 33;
+    private static final int IC_MOON = 34;
+
+    // Shield Protection Modes
+    private static final int SHIELD_MODE_STANDARD = 0;
+    private static final int SHIELD_MODE_STRICT = 1;
+    private static final int SHIELD_MODE_EXTREME = 2;
 
     // =========================================================================
     // UNIFIED MINIMALISTIC COLOR PALETTE SYSTEM
@@ -672,6 +682,11 @@ public class MainActivity extends AppCompatActivity {
                     mainPath.addRoundRect(new RectF(3.5f, 8.5f, 13.5f, 15.5f), 3.5f, 3.5f, Path.Direction.CW);
                     mainPath.addRoundRect(new RectF(10.5f, 8.5f, 20.5f, 15.5f), 3.5f, 3.5f, Path.Direction.CW);
                     break;
+
+                case IC_MOON:
+                    mainPath.addArc(new RectF(4.5f, 4.5f, 19.5f, 19.5f), 55f, 250f);
+                    mainPath.quadTo(11f, 12f, 16.5f, 6.2f);
+                    break;
             }
         }
 
@@ -804,15 +819,17 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    private FrameLayout webContainer;
+    private FrameLayout webContainer, fullscreenVideoContainer;
     private EditText etUrl, etFind;
     private ProgressBar progressBar;
     private ImageButton btnShield, btnMenu, btnFindClose;
     private ImageButton btnBack, btnForward, btnReload, btnHome, btnBookmarks, btnDownloads;
     private Button btnTabs, btnFindNext;
-    private LinearLayout rootLayout, topBar, bottomBar, layoutFind;
+    private LinearLayout rootLayout, topBar, bottomBar, layoutFind, layoutSuggestions;
 
     private final List<WebView> tabs = new ArrayList<>();
+    private final Map<WebView, Bitmap> tabThumbnails = new HashMap<>();
+    private final Map<WebView, Boolean> tabHomeState = new HashMap<>();
     private final List<String> closedTabs = new ArrayList<>();
     private int currentTabIndex = 0;
 
@@ -821,13 +838,19 @@ public class MainActivity extends AppCompatActivity {
     private boolean isDesktopMode = false;
     private boolean isIncognito = false;
     private boolean isAdBlockEnabled = true;
+    private int shieldMode = SHIELD_MODE_STRICT;
     private boolean isAggressiveInterstitialBlock = true;
+    private boolean isCookieBannerBlock = true;
+    private boolean isUrlTrackerStrip = true;
+    private boolean isFingerprintProtect = true;
+    private boolean isForceDarkWeb = false;
     private boolean isHttpsFirst = true;
     private boolean isDataSaver = false;
     private boolean isBatterySaver = true;
     private boolean isFullScreen = false;
     private boolean isNoJsBypassActive = false;
     private boolean isOnHomePage = true;
+    private boolean isActivityResumed = false;
     private String currentTheme = THEME_OBSIDIAN;
     private int currentBarHeightDp = 54;
     private int textZoomPercent = 100;
@@ -843,6 +866,7 @@ public class MainActivity extends AppCompatActivity {
     private volatile int pageBlockedCount = 0;
     private volatile boolean isSyncingFilters = false;
     private Set<String> allowlistDomains = new HashSet<>();
+    private Set<String> customBlockedDomains = new HashSet<>();
 
     // Binary-Cached 64-bit Hash Engine + Lock-Free Host Verdict Cache
     private volatile long[] adHostHashes = new long[0];
@@ -851,17 +875,32 @@ public class MainActivity extends AppCompatActivity {
     private volatile String cachedWallpaperB64 = null;
     private volatile boolean wallpaperLoaded = false;
 
-    // Active Shield Modal Live-Update Hooks
+    // Active Shield Modal, Fullscreen Video & File Upload State
     private TextView activeShieldStatusTv = null;
     private Button activeShieldSyncBtn = null;
+    private View customVideoView = null;
+    private WebChromeClient.CustomViewCallback customVideoCallback = null;
+    private ValueCallback<Uri[]> fileUploadCallback = null;
+    private boolean suppressSuggestions = false;
+    private Runnable pendingSuggestRunnable = null;
 
     private final Object historyLock = new Object();
     private final SimpleDateFormat historyDateFormat = new SimpleDateFormat("MM/dd HH:mm", Locale.US);
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
     private ActivityResultLauncher<String> wallpaperPickerLauncher;
+    private ActivityResultLauncher<Intent> fileChooserLauncher;
 
-    private static String cachedShieldJsAgg;
-    private static String cachedShieldJsNorm;
+    // Live 1.5s RAM Sync Ticker (only active on Homepage while resumed so Home + Settings match)
+    private final Runnable homeLiveSyncTicker = new Runnable() {
+        @Override
+        public void run() {
+            if (!isActivityResumed) return;
+            if (isOnHomePage) {
+                pushLiveStatsToHomeAndShield();
+            }
+            uiHandler.postDelayed(this, 1500);
+        }
+    };
 
     private static final Set<String> SAFE_MAIN_DOMAINS = new HashSet<>(Arrays.asList(
         "nova.browser", "google.com", "www.google.com", "youtube.com", "m.youtube.com",
@@ -874,7 +913,8 @@ public class MainActivity extends AppCompatActivity {
     private static final String[] CORE_AD_DOMAINS = {
         "doubleclick.net", "googlesyndication.com", "googleadservices.com",
         "adservice.google.com", "ads.youtube.com", "adtago.s3.amazonaws.com",
-        "advice-ads.s3.amazonaws.com", "amazon-adsystem.com", "adnxs.com",
+        "advice-ads.s3.amazonaws.com", "affiliationjs.s3.amazonaws.com",
+        "advertising-api-eu.amazon.com", "amazon-adsystem.com", "adnxs.com",
         "ads.yahoo.com", "adtech.yahooinc.com", "adtech.yahoo.com", "gemini.yahoo.com",
         "partnerads.ysm.yahoo.com", "adcolony.com", "media.net", "outbrain.com",
         "taboola.com", "popads.net", "popcash.net", "propellerads.com",
@@ -884,7 +924,8 @@ public class MainActivity extends AppCompatActivity {
         "an.facebook.com", "ads.linkedin.com", "ads.pinterest.com", "ads.tiktok.com",
         "ads-api.tiktok.com", "ads-sg.tiktok.com", "business-api.tiktok.com",
         "ads.snapchat.com", "unityads.unity3d.com", "applovin.com", "applvn.com",
-        "ironsrc.com", "vungle.com", "chartboost.com", "inmobi.com", "startappservice.com",
+        "ironsrc.com", "supersonicads.com", "vungle.com", "chartboost.com",
+        "inmobi.com", "startappservice.com", "smaato.net", "mopub.com", "tapjoy.com",
         "yandexadexchange.net", "adfox.yandex.ru", "advertising.yandex.ru",
         "offerwall.yandex.net", "bdapi-ads.realmemobile.com", "bdapi-in-ads.realmemobile.com",
         "adsfs.oppomobile.com", "adx.ads.oppomobile.com", "ck.ads.oppomobile.com",
@@ -892,27 +933,35 @@ public class MainActivity extends AppCompatActivity {
         "sdkconfig.ad.intl.xiaomi.com", "iadsdk.apple.com", "api-adservices.apple.com",
         "samsungads.com", "ad.samsungadhub.com", "adsystem.com",
         "adeventtracker.spotify.com", "ads-fa.spotify.com", "heads-fa.spotify.com",
-        "exoclick.com", "exosrv.com", "realsrv.com", "juicyads.com", "trafficjunky.net",
-        "hilltopads.net", "adsterra.com", "highcpmgate.com", "profitablegatecpm.com",
-        "mgid.com", "revcontent.com", "casalemedia.com", "indexww.com", "yieldmo.com",
-        "sharethrough.com", "33across.com", "triplelift.com", "teads.tv", "bidswitch.net",
+        "exoclick.com", "exosrv.com", "realsrv.com", "juicyads.com", "jads.co",
+        "trafficjunky.net", "hilltopads.net", "adsterra.com", "highcpmgate.com",
+        "profitablegatecpm.com", "clickadu.com", "mgid.com", "revcontent.com",
+        "casalemedia.com", "indexww.com", "yieldmo.com", "sharethrough.com",
+        "33across.com", "triplelift.com", "3lift.com", "teads.tv", "bidswitch.net",
         "lijit.com", "sovrn.com", "sonobi.com", "adroll.com", "carbonads.com",
         "buysellads.com", "a-ads.com", "coinzilla.com", "adblade.com", "zemanta.com",
         "plista.com", "adform.net", "serving-sys.com", "flashtalking.com", "adition.com",
         "undertone.com", "gumgum.com", "kargo.com", "yieldlab.net", "improvedigital.com",
-        "contextweb.com", "pulsepoint.com", "spotxchange.com", "springserve.com"
+        "contextweb.com", "pulsepoint.com", "spotxchange.com", "springserve.com",
+        "coinhive.com", "coin-hive.com", "authedmine.com", "cryptoloot.pro",
+        "jsecoin.com", "minero.cc", "browsermine.com", "adpushup.com", "ezoic.net",
+        "mediavine.com", "adthrive.com", "raptive.com", "freestar.com", "snigelweb.com",
+        "nitropay.com", "playwire.com", "primis.tech", "connatix.com", "anyclip.com"
     };
 
     private static final String[] CORE_TRACKER_DOMAINS = {
         "google-analytics.com", "analytics.google.com", "click.googleanalytics.com",
-        "googletagmanager.com", "googletagservices.com", "analyticsengine.s3.amazonaws.com",
+        "googletagmanager.com", "googletagservices.com", "app-measurement.com",
+        "firebaselogging-pa.googleapis.com", "analyticsengine.s3.amazonaws.com",
         "analytics.s3.amazonaws.com", "connect.facebook.net", "pixel.facebook.com",
         "graph.facebook.com", "scorecardresearch.com", "quantserve.com", "hotjar.com",
         "hotjar.io", "mouseflow.com", "freshmarketer.com", "luckyorange.com",
         "luckyorange.net", "stats.wp.com", "pixel.wp.com", "bugsnag.com", "sentry.io",
-        "sentry-cdn.com", "getsentry.com", "mixpanel.com", "segment.io", "segment.com",
-        "newrelic.com", "clarity.ms", "fullstory.com", "amplitude.com", "branch.io",
-        "appsflyer.com", "adjust.com", "kochava.com", "clevertap-prod.com",
+        "sentry-cdn.com", "getsentry.com", "mixpanel.com", "mxpnl.com", "segment.io",
+        "segment.com", "newrelic.com", "nr-data.net", "clarity.ms", "fullstory.com",
+        "lr-ingest.io", "logrocket.com", "amplitude.com", "branch.io", "appsflyer.com",
+        "adjust.com", "kochava.com", "clevertap-prod.com", "braze.com", "onesignal.com",
+        "flurry.com", "localytics.com", "leanplum.com", "urbanairship.com",
         "geo.yahoo.com", "udc.yahoo.com", "udcm.yahoo.com", "analytics.yahoo.com",
         "analytics.query.yahoo.com", "log.fc.yahoo.com", "analytics.pointdrive.linkedin.com",
         "px.ads.linkedin.com", "snap.licdn.com", "trk.pinterest.com", "log.pinterest.com",
@@ -930,27 +979,34 @@ public class MainActivity extends AppCompatActivity {
         "notes-analytics-events.apple.com", "smetrics.samsung.com", "nmetrics.samsung.com",
         "samsung-com.112.2o7.net", "analytics-api.samsunghealthcn.com",
         "analytics.spotify.com", "log.spotify.com", "log2.spotify.com", "pixel.spotify.com",
-        "bat.bing.com", "omtrdc.net", "demdex.net", "everesttech.net", "krxd.net",
+        "bat.bing.com", "events.data.microsoft.com", "vortex.data.microsoft.com",
+        "telemetry.microsoft.com", "browser.pipe.aria.microsoft.com", "appcenter.ms",
+        "omtrdc.net", "demdex.net", "everesttech.net", "krxd.net", "fpjs.io",
         "bluekai.com", "rlcdn.com", "tapad.com", "crwdcntrl.net", "exelator.com",
         "eyeota.net", "mathtag.com", "rfihub.com", "adsrvr.org", "turn.com",
-        "chartbeat.com", "chartbeat.net", "parsely.com", "optimizely.com", "crazyegg.com",
-        "kissmetrics.com", "heap.io", "heapanalytics.com", "pendo.io", "intercom.io",
-        "hubspot.com", "hs-analytics.net", "hs-scripts.com", "marketo.net", "pardot.com"
+        "chartbeat.com", "chartbeat.net", "parsely.com", "optimizely.com",
+        "visualwebsiteoptimizer.com", "crazyegg.com", "kissmetrics.com", "kissmetrics.io",
+        "heap.io", "heapanalytics.com", "pendo.io", "intercom.io", "hubspot.com",
+        "hs-analytics.net", "hs-scripts.com", "marketo.net", "pardot.com",
+        "datadoghq.com", "rollbar.com", "raygun.io", "statcounter.com", "histats.com",
+        "plausible.io", "usefathom.com", "matomo.cloud", "clicky.com", "getclicky.com"
     };
 
     private static final String[] AD_SUBDOMAIN_PREFIXES = {
-        "ad.", "ads.", "ad1.", "ad2.", "adserver.", "adservice.", "adsystem.", "adtech.",
-        "adclick.", "advert.", "adverts.", "advertising.", "banner.", "banners.",
+        "ad.", "ads.", "ad1.", "ad2.", "ad3.", "adserver.", "adservice.", "adsystem.",
+        "adtech.", "adclick.", "advert.", "adverts.", "advertising.", "banner.", "banners.",
         "popunder.", "popads.", "track.", "tracker.", "tracking.", "telemetry.",
-        "metrics.", "analytics.", "pixel.", "beacon.", "stats.", "click.", "clicks."
+        "metrics.", "analytics.", "pixel.", "beacon.", "stats.", "click.", "clicks.",
+        "log.", "logs.", "events.", "collect.", "collector.", "smetrics.", "nmetrics."
     };
 
     private static final String[] BLOCKED_URL_KEYWORDS = {
-        "/pagead/", "/ads.js", "/adframe", "/adserver", "/adscript", "/banner_ad",
-        "/popunder", "/interstitial", "/googlesyndication", "/doubleclick",
-        "analytics.js", "gtag/js", "fbevents.js", "sentry-cdn", "bugsnag",
+        "/pagead/", "/ads.js", "/ad.js", "/adframe", "/adserver", "/adscript", "/banner_ad",
+        "/popunder", "/interstitial", "/googlesyndication", "/doubleclick", "/ad_status.js",
+        "analytics.js", "gtag/js", "fbevents.js", "sentry-cdn", "bugsnag", "adsbygoogle",
         "hotjar", "mouseflow", "luckyorange", "freshmarketer", "amazon-adsystem",
         "ads-twitter", "unityads", "adservice.", "prebid.js", "gpt.js", "pubads_impl",
+        "clarity.ms/tag", "matomo.js", "piwik.js", "statcounter.com/counter",
         "youtube.com/api/stats/ads", "youtube.com/pagead/", "youtube.com/ptracking",
         "youtube.com/get_midroll_info", "youtube.com/api/stats/atr",
         "googlevideo.com/videoplayback?adformat=", "&ctier=l", "&oad=",
@@ -958,13 +1014,20 @@ public class MainActivity extends AppCompatActivity {
         "spotify.com/melody/v1/ad", "adeventtracker.spotify"
     };
 
-    // High-Coverage Blocklists (150k-195k unique domains combined)
+    private static final Set<String> TRACKING_QUERY_PARAMS = new HashSet<>(Arrays.asList(
+        "utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content", "utm_id",
+        "fbclid", "gclid", "dclid", "yclid", "msclkid", "mc_cid", "mc_eid",
+        "igshid", "igsh", "si", "ref_src", "ref_url", "_hsenc", "_hsmi", "spm"
+    ));
+
+    // High-Coverage Blocklists (180k-240k unique domains combined)
     private static final String[] FILTER_LIST_URLS = {
         "https://pgl.yoyo.org/adservers/serverlist.php?hostformat=nohtml&showintro=0&mimetype=plaintext",
         "https://adaway.org/hosts.txt",
         "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/domains/light.txt",
         "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts",
-        "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/domains/pro.mini.txt"
+        "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/domains/pro.mini.txt",
+        "https://small.oisd.nl/domainswild2"
     };
 
     @Override
@@ -981,15 +1044,43 @@ public class MainActivity extends AppCompatActivity {
         searchEngineName = prefs.getString("search_name", "Google");
         searchEngineUrl = prefs.getString("search_url", "https://www.google.com/search?q=");
         isAdBlockEnabled = prefs.getBoolean("adblock_enabled", true);
+        shieldMode = prefs.getInt("shield_mode_v5", SHIELD_MODE_STRICT);
         isAggressiveInterstitialBlock = prefs.getBoolean("aggressive_interstitial", true);
+        isCookieBannerBlock = prefs.getBoolean("cookie_banner_block", true);
+        isUrlTrackerStrip = prefs.getBoolean("url_tracker_strip", true);
+        isFingerprintProtect = prefs.getBoolean("fingerprint_protect", shieldMode == SHIELD_MODE_EXTREME);
+        isForceDarkWeb = prefs.getBoolean("force_dark_web", false);
         isBatterySaver = prefs.getBoolean("battery_saver", true);
         currentTheme = prefs.getString("nova_theme_v48", THEME_OBSIDIAN);
         allowlistDomains = new HashSet<>(prefs.getStringSet("allowlist", new HashSet<>()));
+        customBlockedDomains = new HashSet<>(prefs.getStringSet("custom_blocked", new HashSet<>()));
 
         wallpaperPickerLauncher = registerForActivityResult(
                 new ActivityResultContracts.GetContent(),
                 uri -> {
                     if (uri != null) saveCustomWallpaperFromUri(uri);
+                });
+
+        // Full WebView File Upload Support (GitHub, ChatGPT, Web Forms)
+        fileChooserLauncher = registerForActivityResult(
+                new ActivityResultContracts.StartActivityForResult(),
+                result -> {
+                    if (fileUploadCallback == null) return;
+                    Uri[] uris = null;
+                    if (result.getResultCode() == RESULT_OK && result.getData() != null) {
+                        Intent data = result.getData();
+                        if (data.getClipData() != null) {
+                            int count = data.getClipData().getItemCount();
+                            uris = new Uri[count];
+                            for (int i = 0; i < count; i++) {
+                                uris[i] = data.getClipData().getItemAt(i).getUri();
+                            }
+                        } else if (data.getData() != null) {
+                            uris = new Uri[]{data.getData()};
+                        }
+                    }
+                    fileUploadCallback.onReceiveValue(uris);
+                    fileUploadCallback = null;
                 });
 
         initCoreHashes();
@@ -998,7 +1089,9 @@ public class MainActivity extends AppCompatActivity {
         topBar = findViewById(R.id.topBar);
         bottomBar = findViewById(R.id.bottomBar);
         layoutFind = findViewById(R.id.layoutFind);
+        layoutSuggestions = findViewById(R.id.layoutSuggestions);
         webContainer = findViewById(R.id.webContainer);
+        fullscreenVideoContainer = findViewById(R.id.fullscreenVideoContainer);
         etUrl = findViewById(R.id.etUrl);
         etFind = findViewById(R.id.etFind);
         progressBar = findViewById(R.id.progressBar);
@@ -1016,9 +1109,15 @@ public class MainActivity extends AppCompatActivity {
         btnFindClose = findViewById(R.id.btnFindClose);
 
         applyLiquidGlassTheme();
-        createNewTab("nova://home");
 
-        // Load binary filter index (~4ms) & wallpaper right after first frame, then live-update Home DOM
+        // Restore previous session tabs OR open incoming link from Android (WhatsApp, Gmail, etc.)
+        String incomingUrl = extractUrlFromIntent(getIntent());
+        if (!restoreSavedTabsSession()) {
+            createNewTab(incomingUrl != null ? incomingUrl : "nova://home");
+        } else if (incomingUrl != null) {
+            createNewTab(incomingUrl);
+        }
+
         uiHandler.post(() -> {
             preloadWallpaperAsync();
             loadBinaryAndSyncFilterLists(false);
@@ -1032,30 +1131,54 @@ public class MainActivity extends AppCompatActivity {
         etUrl.setOnEditorActionListener((v, actionId, event) -> {
             if (actionId == EditorInfo.IME_ACTION_GO ||
                 (event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER)) {
+                hideSuggestions();
                 loadUserInput(etUrl.getText().toString().trim());
                 return true;
             }
             return false;
         });
 
-        btnShield.setOnClickListener(v -> { pulseButton(v); showOrganizedShieldDashboard(); });
-        btnTabs.setOnClickListener(v -> { pulseButton(v); showTabSwitcherDialog(); });
-        btnMenu.setOnClickListener(v -> { pulseButton(v); showLiquidGlassMainMenu(); });
+        etUrl.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
+                if (suppressSuggestions || !etUrl.hasFocus()) return;
+                String q = s.toString().trim();
+                if (q.isEmpty()) {
+                    hideSuggestions();
+                    return;
+                }
+                scheduleAutocompleteSuggestions(q);
+            }
+            @Override public void afterTextChanged(Editable s) {}
+        });
+
+        etUrl.setOnFocusChangeListener((v, hasFocus) -> {
+            if (!hasFocus) {
+                uiHandler.postDelayed(this::hideSuggestions, 160);
+            }
+        });
+
+        btnShield.setOnClickListener(v -> { pulseButton(v); hideSuggestions(); showOrganizedShieldDashboard(); });
+        btnTabs.setOnClickListener(v -> { pulseButton(v); hideSuggestions(); showTabSwitcherDialog(); });
+        btnMenu.setOnClickListener(v -> { pulseButton(v); hideSuggestions(); showLiquidGlassMainMenu(); });
 
         btnBack.setOnClickListener(v -> {
             pulseButton(v);
+            hideSuggestions();
             WebView wv = getCurrentWebView();
             if (wv != null && wv.canGoBack()) wv.goBack();
         });
 
         btnForward.setOnClickListener(v -> {
             pulseButton(v);
+            hideSuggestions();
             WebView wv = getCurrentWebView();
             if (wv != null && wv.canGoForward()) wv.goForward();
         });
 
         btnReload.setOnClickListener(v -> {
             pulseButton(v);
+            hideSuggestions();
             WebView wv = getCurrentWebView();
             if (wv != null) {
                 if (isOnHomePage) loadNovaHome(wv);
@@ -1065,6 +1188,7 @@ public class MainActivity extends AppCompatActivity {
 
         btnHome.setOnClickListener(v -> {
             pulseButton(v);
+            hideSuggestions();
             WebView wv = getCurrentWebView();
             if (wv != null) {
                 resetTabNoJsMode(wv);
@@ -1072,8 +1196,8 @@ public class MainActivity extends AppCompatActivity {
             }
         });
 
-        btnBookmarks.setOnClickListener(v -> { pulseButton(v); showBookmarksDialog(); });
-        btnDownloads.setOnClickListener(v -> { pulseButton(v); showTurboDownloadManager(); });
+        btnBookmarks.setOnClickListener(v -> { pulseButton(v); hideSuggestions(); showBookmarksDialog(); });
+        btnDownloads.setOnClickListener(v -> { pulseButton(v); hideSuggestions(); showTurboDownloadManager(); });
 
         etFind.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
@@ -1098,6 +1222,15 @@ public class MainActivity extends AppCompatActivity {
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override
             public void handleOnBackPressed() {
+                if (customVideoView != null) {
+                    exitFullscreenVideo();
+                    return;
+                }
+                if (layoutSuggestions.getVisibility() == View.VISIBLE) {
+                    hideSuggestions();
+                    etUrl.clearFocus();
+                    return;
+                }
                 if (layoutFind.getVisibility() == View.VISIBLE) {
                     layoutFind.setVisibility(View.GONE);
                     return;
@@ -1119,6 +1252,220 @@ public class MainActivity extends AppCompatActivity {
         });
     }
 
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        String url = extractUrlFromIntent(intent);
+        if (url != null) {
+            createNewTab(url);
+        }
+    }
+
+    private String extractUrlFromIntent(Intent intent) {
+        if (intent == null) return null;
+        if (Intent.ACTION_VIEW.equals(intent.getAction()) && intent.getData() != null) {
+            String u = intent.getData().toString();
+            if (u.startsWith("http://") || u.startsWith("https://")) return u;
+        }
+        return null;
+    }
+
+    private void saveOpenTabsSession() {
+        if (isIncognito) return;
+        try {
+            JSONArray arr = new JSONArray();
+            for (WebView wv : tabs) {
+                boolean home = Boolean.TRUE.equals(tabHomeState.get(wv));
+                String u = home ? "nova://home" : wv.getUrl();
+                if (u == null || u.isEmpty() || "about:blank".equals(u) || u.startsWith("https://nova.browser")) {
+                    u = "nova://home";
+                }
+                arr.put(u);
+            }
+            prefs.edit()
+                .putString("saved_tabs_v5", arr.toString())
+                .putInt("saved_tab_index_v5", currentTabIndex)
+                .apply();
+        } catch (Exception ignored) {}
+    }
+
+    private boolean restoreSavedTabsSession() {
+        try {
+            String raw = prefs.getString("saved_tabs_v5", "");
+            if (raw.isEmpty()) return false;
+            JSONArray arr = new JSONArray(raw);
+            if (arr.length() == 0) return false;
+            int limit = Math.min(arr.length(), 8);
+            int savedIdx = prefs.getInt("saved_tab_index_v5", 0);
+            for (int i = 0; i < limit; i++) {
+                String u = arr.optString(i, "nova://home");
+                createNewTab(u);
+            }
+            if (savedIdx >= 0 && savedIdx < tabs.size()) {
+                switchToTab(savedIdx);
+            }
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private void setUrlBarTextSilently(String text) {
+        suppressSuggestions = true;
+        etUrl.setText(text);
+        suppressSuggestions = false;
+    }
+
+    private void hideSuggestions() {
+        if (pendingSuggestRunnable != null) {
+            uiHandler.removeCallbacks(pendingSuggestRunnable);
+            pendingSuggestRunnable = null;
+        }
+        if (layoutSuggestions != null) {
+            layoutSuggestions.setVisibility(View.GONE);
+            layoutSuggestions.removeAllViews();
+        }
+    }
+
+    private void scheduleAutocompleteSuggestions(String query) {
+        if (pendingSuggestRunnable != null) uiHandler.removeCallbacks(pendingSuggestRunnable);
+        pendingSuggestRunnable = () -> fetchAndRenderSuggestions(query);
+        uiHandler.postDelayed(pendingSuggestRunnable, 180);
+    }
+
+    private void fetchAndRenderSuggestions(String query) {
+        final String lowerQ = query.toLowerCase(Locale.US);
+        final List<String[]> localMatches = new ArrayList<>();
+
+        Set<String> bookmarks = prefs.getStringSet("bookmarks", new HashSet<>());
+        for (String b : bookmarks) {
+            if (b.toLowerCase(Locale.US).contains(lowerQ)) {
+                int sep = b.lastIndexOf(" | ");
+                String label = sep != -1 ? b.substring(0, sep) : b;
+                String url = sep != -1 ? b.substring(sep + 3) : b;
+                localMatches.add(new String[]{"BOOKMARK", label, url});
+                if (localMatches.size() >= 2) break;
+            }
+        }
+        Set<String> history = prefs.getStringSet("history", new HashSet<>());
+        for (String h : history) {
+            if (h.toLowerCase(Locale.US).contains(lowerQ)) {
+                int sep = h.lastIndexOf(" | ");
+                String label = sep != -1 ? h.substring(0, sep) : h;
+                int br = label.indexOf("] ");
+                if (br != -1) label = label.substring(br + 2);
+                String url = sep != -1 ? h.substring(sep + 3) : h;
+                localMatches.add(new String[]{"HISTORY", label, url});
+                if (localMatches.size() >= 4) break;
+            }
+        }
+
+        if (!localMatches.isEmpty()) {
+            renderSuggestionDropdown(query, localMatches);
+        }
+
+        BG_EXECUTOR.submit(() -> {
+            List<String[]> combined = new ArrayList<>(localMatches);
+            try {
+                String api = "https://suggestqueries.google.com/complete/search?client=firefox&q=" + Uri.encode(query);
+                HttpURLConnection conn = (HttpURLConnection) new URL(api).openConnection();
+                conn.setConnectTimeout(3500);
+                conn.setReadTimeout(3500);
+                conn.setRequestProperty("User-Agent", "Mozilla/5.0");
+                if (conn.getResponseCode() == 200) {
+                    StringBuilder sb = new StringBuilder();
+                    try (BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream()))) {
+                        String line;
+                        while ((line = br.readLine()) != null) sb.append(line);
+                    }
+                    JSONArray root = new JSONArray(sb.toString());
+                    if (root.length() >= 2) {
+                        JSONArray suggs = root.getJSONArray(1);
+                        for (int i = 0; i < suggs.length() && combined.size() < 6; i++) {
+                            String s = suggs.optString(i, "").trim();
+                            if (!s.isEmpty()) combined.add(new String[]{"SEARCH", s, s});
+                        }
+                    }
+                }
+                conn.disconnect();
+            } catch (Exception ignored) {}
+
+            uiHandler.post(() -> {
+                if (etUrl.hasFocus() && query.equals(etUrl.getText().toString().trim())) {
+                    renderSuggestionDropdown(query, combined);
+                }
+            });
+        });
+    }
+
+    private void renderSuggestionDropdown(String query, List<String[]> items) {
+        if (items.isEmpty()) {
+            layoutSuggestions.setVisibility(View.GONE);
+            return;
+        }
+        StudioPalette pal = getPalette();
+        layoutSuggestions.removeAllViews();
+        layoutSuggestions.setBackground(makeGlassDrawable(pal.modalTop, pal.modalBot, pal.modalRim, 16, 1));
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            layoutSuggestions.setElevation(dp(8));
+        }
+
+        for (int i = 0; i < items.size(); i++) {
+            final String type = items.get(i)[0];
+            final String title = items.get(i)[1];
+            final String target = items.get(i)[2];
+
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(dp(10), dp(9), dp(10), dp(9));
+
+            int icType = "BOOKMARK".equals(type) ? IC_STAR : ("HISTORY".equals(type) ? IC_HISTORY : IC_SEARCH);
+            ImageView iv = new ImageView(this);
+            iv.setImageDrawable(icon(icType, pal.textMuted, 15));
+            LinearLayout.LayoutParams ivLp = new LinearLayout.LayoutParams(dp(18), dp(18));
+            ivLp.setMargins(0, 0, dp(10), 0);
+            row.addView(iv, ivLp);
+
+            LinearLayout textCol = new LinearLayout(this);
+            textCol.setOrientation(LinearLayout.VERTICAL);
+
+            TextView tvTitle = new TextView(this);
+            tvTitle.setText(title);
+            tvTitle.setTextColor(pal.textPrimary);
+            tvTitle.setTextSize(13f);
+            tvTitle.setSingleLine(true);
+            tvTitle.setEllipsize(TextUtils.TruncateAt.END);
+            textCol.addView(tvTitle);
+
+            if (!"SEARCH".equals(type)) {
+                TextView tvUrl = new TextView(this);
+                tvUrl.setText(target);
+                tvUrl.setTextColor(pal.textMuted);
+                tvUrl.setTextSize(11f);
+                tvUrl.setSingleLine(true);
+                tvUrl.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+                textCol.addView(tvUrl);
+            }
+
+            row.addView(textCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            row.setOnClickListener(v -> {
+                hideSuggestions();
+                etUrl.clearFocus();
+                loadUserInput(target);
+            });
+            layoutSuggestions.addView(row);
+
+            if (i < items.size() - 1) {
+                View div = new View(this);
+                div.setBackgroundColor(pal.cardRim);
+                layoutSuggestions.addView(div, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1));
+            }
+        }
+        layoutSuggestions.setVisibility(View.VISIBLE);
+    }
+
     // =========================================================================
     // LIVE STATS SYNC (FIXES HOMEPAGE & SHIELD RULE COUNT UPDATE BUG)
     // =========================================================================
@@ -1128,11 +1475,15 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void pushLiveStatsToHomeAndShield() {
+        pushLiveStatsToHomeAndShield(null);
+    }
+
+    private void pushLiveStatsToHomeAndShield(String forcedRamStr) {
         uiHandler.post(() -> {
             int rulesCount = getTotalActiveRulesCount();
             String formattedRules = String.format(Locale.US, "%,d", rulesCount);
             int totalBlocked = adsBlockedCount + trackersBlockedCount;
-            String ramStr = getRamUsageMb();
+            String ramStr = (forcedRamStr != null) ? forcedRamStr : getRamUsageMb();
 
             // 1. Live-update the open Homepage DOM without flickering or reloading
             WebView wv = getCurrentWebView();
@@ -1433,7 +1784,7 @@ public class MainActivity extends AppCompatActivity {
         LinearLayout hubCard = createGlassCard();
         hubCard.addView(makeSectionLabel("QUICK HUB"));
         addMenuPairRow(hubCard,
-            "NOVA Shield", IC_SHIELD, () -> { dialog.dismiss(); showOrganizedShieldDashboard(); },
+            "Shield: " + getShieldModeShortLabel(), IC_SHIELD, () -> { dialog.dismiss(); showOrganizedShieldDashboard(); },
             "Downloads", IC_DOWNLOAD, () -> { dialog.dismiss(); showTurboDownloadManager(); });
         addMenuPairRow(hubCard,
             "Temp Mail", IC_MAIL, () -> { dialog.dismiss(); showTempMailDialog(); },
@@ -1444,31 +1795,33 @@ public class MainActivity extends AppCompatActivity {
         pageCard.addView(makeSectionLabel("PAGE & PRIVACY"));
         addMenuPairRow(pageCard,
             isNoJsBypassActive ? "Bypass (No-JS)" : "Login Bypass", IC_UNLOCK, () -> { dialog.dismiss(); showLoginBypassDialog(wv); },
-            "Reader View", IC_BOOK, () -> { dialog.dismiss(); applyCleanReaderMode(wv); });
+            "Dark Web: " + (isForceDarkWeb ? "ON" : "OFF"), IC_MOON, () -> { dialog.dismiss(); toggleForceDarkWeb(wv); });
         addMenuPairRow(pageCard,
             "Desktop: " + (isDesktopMode ? "ON" : "OFF"), IC_DESKTOP, () -> { dialog.dismiss(); toggleDesktopMode(); },
             "Private: " + (isIncognito ? "ON" : "OFF"), IC_PRIVATE, () -> { dialog.dismiss(); toggleIncognitoMode(); });
         addMenuPairRow(pageCard,
-            "Find in Page", IC_SEARCH, () -> { dialog.dismiss(); layoutFind.setVisibility(View.VISIBLE); etFind.requestFocus(); },
-            "Share / QR", IC_SHARE, () -> { dialog.dismiss(); shareOrCopyUrl(wv); });
+            "Reader View", IC_BOOK, () -> { dialog.dismiss(); applyCleanReaderMode(wv); },
+            "Find in Page", IC_SEARCH, () -> { dialog.dismiss(); layoutFind.setVisibility(View.VISIBLE); etFind.requestFocus(); });
         stack.addView(pageCard);
 
         LinearLayout moreCard = createGlassCard();
         moreCard.addView(makeSectionLabel("LIBRARY & SYSTEM"));
         addMenuPairRow(moreCard,
             "History", IC_HISTORY, () -> { dialog.dismiss(); showHistoryDialog(); },
-            "Settings", IC_SETTINGS, () -> { dialog.dismiss(); showSettingsDialog(); });
+            "Share / QR", IC_SHARE, () -> { dialog.dismiss(); shareOrCopyUrl(wv); });
+        addMenuPairRow(moreCard,
+            "Settings", IC_SETTINGS, () -> { dialog.dismiss(); showSettingsDialog(); },
+            "About Dev", IC_USER, () -> { dialog.dismiss(); showAboutDeveloperDialog(); });
         stack.addView(moreCard);
-
-        Button btnDev = createPrimaryButton("About & Contact Developer", IC_USER);
-        btnDev.setOnClickListener(v -> { dialog.dismiss(); showAboutDeveloperDialog(); });
-        stack.addView(btnDev, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(40)));
 
         outer.addView(sc, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         showGlassModal(dialog, outer, false);
     }
 
     private void showSettingsDialog() {
+        final String syncedRam = getRamUsageMb();
+        pushLiveStatsToHomeAndShield(syncedRam);
+
         Dialog dialog = new Dialog(this);
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
         WebView wv = getCurrentWebView();
@@ -1480,7 +1833,7 @@ public class MainActivity extends AppCompatActivity {
         card.addView(makeSectionLabel("PREFERENCES & PERFORMANCE"));
         addMenuPairRow(card,
             "Engine: " + searchEngineName, IC_SEARCH, () -> { dialog.dismiss(); showSearchEngineDialog(); },
-            "RAM (" + getRamUsageMb() + ")", IC_BOLT, () -> { dialog.dismiss(); showPerformanceOptimizerDialog(); });
+            "RAM (" + syncedRam + ")", IC_BOLT, () -> { dialog.dismiss(); showPerformanceOptimizerDialog(); });
         addMenuPairRow(card,
             "Zoom: " + textZoomPercent + "%", IC_BOOK, () -> { dialog.dismiss(); showZoomDialog(); },
             "Data Saver: " + (isDataSaver ? "ON" : "OFF"), IC_IMAGE, () -> {
@@ -1500,11 +1853,56 @@ public class MainActivity extends AppCompatActivity {
             });
         outer.addView(card);
 
+        Button btnDefault = createPrimaryButton("Set NOVA as Default Browser", IC_GLOBE);
+        LinearLayout.LayoutParams defLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(40));
+        defLp.setMargins(0, 0, 0, dp(8));
+        btnDefault.setOnClickListener(v -> {
+            dialog.dismiss();
+            openDefaultBrowserSettings();
+        });
+        outer.addView(btnDefault, defLp);
+
         Button btnClear = createDangerButton("Clear Cache, Cookies & History", IC_TRASH);
         btnClear.setOnClickListener(v -> { dialog.dismiss(); clearBrowserData(wv); });
         outer.addView(btnClear, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(40)));
 
+        dialog.setOnDismissListener(d -> pushLiveStatsToHomeAndShield());
         showGlassModal(dialog, outer, false);
+    }
+
+    private void openDefaultBrowserSettings() {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                startActivity(new Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS));
+            } else {
+                startActivity(new Intent(Settings.ACTION_SETTINGS));
+            }
+            Toast.makeText(this, "Select Browser App -> NOVA Browser", Toast.LENGTH_LONG).show();
+        } catch (Exception e) {
+            Toast.makeText(this, "Open Phone Settings -> Apps -> Default Apps -> Browser", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void toggleForceDarkWeb(WebView wv) {
+        isForceDarkWeb = !isForceDarkWeb;
+        prefs.edit().putBoolean("force_dark_web", isForceDarkWeb).apply();
+        if (wv != null && !isOnHomePage) {
+            if (isForceDarkWeb) applyForceDarkCss(wv);
+            else wv.reload();
+        }
+        Toast.makeText(this, "Force Dark Webpages " + (isForceDarkWeb ? "ON" : "OFF"), Toast.LENGTH_SHORT).show();
+    }
+
+    private void applyForceDarkCss(WebView wv) {
+        if (wv == null || !isForceDarkWeb) return;
+        String js = "(function(){"
+            + "if(document.getElementById('__nova_force_dark'))return;"
+            + "var st=document.createElement('style');st.id='__nova_force_dark';"
+            + "st.innerHTML='html{filter:invert(0.91) hue-rotate(180deg)!important;background:#0b0c0e!important;}"
+            + "img,video,picture,canvas,svg,iframe,[style*=\"background-image\"]{filter:invert(1) hue-rotate(180deg)!important;}';"
+            + "(document.head||document.documentElement).appendChild(st);"
+            + "})();";
+        wv.evaluateJavascript(js, null);
     }
 
     private void addMenuPairRow(LinearLayout parent, String leftLabel, int leftIcon, Runnable leftAct,
@@ -1532,22 +1930,67 @@ public class MainActivity extends AppCompatActivity {
     // NOVA SHIELD v5 DASHBOARD (LIVE RULE COUNT SYNC + MINIMAL STUDIO COLORS)
     // =========================================================================
 
+    private String getShieldModeShortLabel() {
+        if (!isAdBlockEnabled) return "OFF";
+        if (shieldMode == SHIELD_MODE_STANDARD) return "Standard";
+        if (shieldMode == SHIELD_MODE_EXTREME) return "Extreme";
+        return "Strict";
+    }
+
+    private void applyShieldModePreset(int mode) {
+        shieldMode = mode;
+        isAdBlockEnabled = true;
+        if (mode == SHIELD_MODE_STANDARD) {
+            isAggressiveInterstitialBlock = false;
+            isCookieBannerBlock = false;
+            isUrlTrackerStrip = true;
+            isFingerprintProtect = false;
+        } else if (mode == SHIELD_MODE_STRICT) {
+            isAggressiveInterstitialBlock = true;
+            isCookieBannerBlock = true;
+            isUrlTrackerStrip = true;
+            isFingerprintProtect = false;
+        } else {
+            isAggressiveInterstitialBlock = true;
+            isCookieBannerBlock = true;
+            isUrlTrackerStrip = true;
+            isFingerprintProtect = true;
+        }
+        hostVerdictCache.clear();
+        prefs.edit()
+            .putBoolean("adblock_enabled", true)
+            .putInt("shield_mode_v5", shieldMode)
+            .putBoolean("aggressive_interstitial", isAggressiveInterstitialBlock)
+            .putBoolean("cookie_banner_block", isCookieBannerBlock)
+            .putBoolean("url_tracker_strip", isUrlTrackerStrip)
+            .putBoolean("fingerprint_protect", isFingerprintProtect)
+            .apply();
+        applyLiquidGlassTheme();
+    }
+
     private void showOrganizedShieldDashboard() {
         WebView wv = getCurrentWebView();
         StudioPalette pal = getPalette();
-        String currentUrl = (wv != null && wv.getUrl() != null) ? wv.getUrl() : "nova://home";
+        String currentUrl = (wv != null && !isTabHome(wv) && wv.getUrl() != null) ? wv.getUrl() : "nova://home";
         String host = Uri.parse(currentUrl).getHost();
-        boolean isHome = host == null || host.contains("nova.browser");
+        boolean isHome = host == null || host.contains("nova.browser") || "nova://home".equals(currentUrl);
         boolean isHttps = currentUrl.startsWith("https://");
         int rulesLoaded = getTotalActiveRulesCount();
-        String lastSync = prefs.getString("shield_last_sync", "Not synced yet");
+        String lastSync = prefs.getString("shield_last_sync", "Synced");
 
         Dialog dialog = new Dialog(this);
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
 
         LinearLayout outer = createModalOuterContainer();
-        outer.addView(createModalHeader("NOVA Shield v5", IC_SHIELD, dialog::dismiss));
+        outer.addView(createModalHeader("NOVA Shield v6  •  " + getShieldModeShortLabel(), IC_SHIELD, dialog::dismiss));
 
+        ScrollView sc = new ScrollView(this);
+        sc.setVerticalScrollBarEnabled(false);
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        sc.addView(body);
+
+        // 1. Master Status + Equal 3-Segment Mode Bar (Standard | Strict | Extreme)
         LinearLayout masterCard = createGlassCard();
         TextView tvStatus = new TextView(this);
         tvStatus.setText(isAdBlockEnabled
@@ -1561,26 +2004,61 @@ public class MainActivity extends AppCompatActivity {
 
         TextView tvSite = new TextView(this);
         tvSite.setText(isHome
-                ? "Local Start Page  •  3rd-Party Cookies Blocked"
+                ? "Local Start Page  •  Updated: " + lastSync
                 : host + "  •  " + (isHttps ? "HTTPS Encrypted" : "Unencrypted HTTP"));
         tvSite.setTextColor(pal.textSecondary);
-        tvSite.setTextSize(12f);
+        tvSite.setTextSize(11.8f);
         tvSite.setPadding(0, dp(3), 0, dp(10));
         masterCard.addView(tvSite);
+
+        masterCard.addView(makeSectionLabel("PROTECTION MODE"));
+
+        LinearLayout segWrap = new LinearLayout(this);
+        segWrap.setOrientation(LinearLayout.HORIZONTAL);
+        segWrap.setPadding(dp(3), dp(3), dp(3), dp(3));
+        segWrap.setBackground(makeGlassDrawable(pal.inputTop, pal.inputBot, pal.inputRim, 13, 1));
+        LinearLayout.LayoutParams segLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        segLp.setMargins(0, 0, 0, dp(10));
+
+        String[] modeNames = {"Standard", "Strict", "Extreme"};
+        int[] modeVals = {SHIELD_MODE_STANDARD, SHIELD_MODE_STRICT, SHIELD_MODE_EXTREME};
+        for (int i = 0; i < 3; i++) {
+            final int mVal = modeVals[i];
+            boolean selected = isAdBlockEnabled && (shieldMode == mVal);
+            Button segBtn = selected
+                    ? createPrimaryButton(modeNames[i], 0)
+                    : createStyledButton(modeNames[i], 0, Color.TRANSPARENT, Color.TRANSPARENT, Color.TRANSPARENT, pal.textSecondary);
+            segBtn.setTextSize(12f);
+            segBtn.setPadding(0, 0, 0, 0);
+            segBtn.setGravity(Gravity.CENTER);
+            segBtn.setOnClickListener(v -> {
+                applyShieldModePreset(mVal);
+                if (wv != null && !isHome) wv.reload();
+                dialog.dismiss();
+                showOrganizedShieldDashboard();
+            });
+            LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(0, dp(34), 1f);
+            if (i < 2) bLp.setMargins(0, 0, dp(3), 0);
+            segWrap.addView(segBtn, bLp);
+        }
+        masterCard.addView(segWrap, segLp);
 
         Button btnMaster = isAdBlockEnabled
                 ? createDangerButton("Pause Shield Protection", IC_PAUSE)
                 : createPrimaryButton("Activate Shield Protection", IC_SHIELD);
+        btnMaster.setGravity(Gravity.CENTER);
         btnMaster.setOnClickListener(v -> {
             isAdBlockEnabled = !isAdBlockEnabled;
             prefs.edit().putBoolean("adblock_enabled", isAdBlockEnabled).apply();
             applyLiquidGlassTheme();
-            if (wv != null) wv.reload();
+            if (wv != null && !isHome) wv.reload();
             dialog.dismiss();
         });
-        masterCard.addView(btnMaster, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(39)));
-        outer.addView(masterCard);
+        masterCard.addView(btnMaster, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(38)));
+        body.addView(masterCard);
 
+        // 2. Equal 3-Column Telemetry Strip
         LinearLayout statsRow = new LinearLayout(this);
         statsRow.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout.LayoutParams srLp = new LinearLayout.LayoutParams(
@@ -1592,45 +2070,64 @@ public class MainActivity extends AppCompatActivity {
                 new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         statsRow.addView(makeMiniStatCard(String.valueOf(adsBlockedCount + trackersBlockedCount), "Total Blocked", Color.parseColor(pal.statusSuccessHex)),
                 new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        outer.addView(statsRow, srLp);
+        body.addView(statsRow, srLp);
 
+        // 3. Aligned 2x2 Protection Modules Grid
         LinearLayout modCard = createGlassCard();
-        modCard.addView(makeSectionLabel("ACTIVE FILTER MODULES"));
+        modCard.addView(makeSectionLabel("SHIELD MODULES"));
 
-        TextView tvMods = new TextView(this);
-        tvMods.setText("Lists: StevenBlack, HaGeZi Light & Pro, AdAway, Peter Lowe\n"
-                + "Index: Binary FNV-1a Hash Array (~4ms Load)\n"
-                + "Last Synced: " + lastSync + "\n"
-                + "YouTube & Spotify Ad Filtering: Enabled");
-        tvMods.setTextColor(pal.textSecondary);
-        tvMods.setTextSize(11.8f);
-        tvMods.setLineSpacing(dp(2), 1f);
-        tvMods.setPadding(0, 0, 0, dp(9));
-        modCard.addView(tvMods);
+        addMenuPairRow(modCard,
+            "Pop-Ups: " + (isAggressiveInterstitialBlock ? "ON" : "OFF"), IC_BOLT, () -> {
+                isAggressiveInterstitialBlock = !isAggressiveInterstitialBlock;
+                prefs.edit().putBoolean("aggressive_interstitial", isAggressiveInterstitialBlock).apply();
+                if (wv != null && !isHome) wv.reload();
+                dialog.dismiss();
+                showOrganizedShieldDashboard();
+            },
+            "UTM Clean: " + (isUrlTrackerStrip ? "ON" : "OFF"), IC_LINK, () -> {
+                isUrlTrackerStrip = !isUrlTrackerStrip;
+                prefs.edit().putBoolean("url_tracker_strip", isUrlTrackerStrip).apply();
+                dialog.dismiss();
+                showOrganizedShieldDashboard();
+            });
 
-        Button btnTogglePop = createSecondaryButton(
-                isAggressiveInterstitialBlock ? "Pop-Up & Interstitial Killer: ON" : "Pop-Up & Interstitial Killer: OFF",
-                IC_BOLT);
-        btnTogglePop.setOnClickListener(v -> {
-            isAggressiveInterstitialBlock = !isAggressiveInterstitialBlock;
-            prefs.edit().putBoolean("aggressive_interstitial", isAggressiveInterstitialBlock).apply();
-            if (wv != null) wv.reload();
-            dialog.dismiss();
-        });
-        modCard.addView(btnTogglePop, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(38)));
-        outer.addView(modCard);
+        addMenuPairRow(modCard,
+            "Cookies: " + (isCookieBannerBlock ? "ON" : "OFF"), IC_SHIELD, () -> {
+                isCookieBannerBlock = !isCookieBannerBlock;
+                prefs.edit().putBoolean("cookie_banner_block", isCookieBannerBlock).apply();
+                if (wv != null && !isHome) wv.reload();
+                dialog.dismiss();
+                showOrganizedShieldDashboard();
+            },
+            "Anti-FP: " + (isFingerprintProtect ? "ON" : "OFF"), IC_PRIVATE, () -> {
+                isFingerprintProtect = !isFingerprintProtect;
+                prefs.edit().putBoolean("fingerprint_protect", isFingerprintProtect).apply();
+                if (wv != null && !isHome) wv.reload();
+                dialog.dismiss();
+                showOrganizedShieldDashboard();
+            });
 
+        TextView tvSources = new TextView(this);
+        tvSources.setText("Lists: StevenBlack, OISD Small, HaGeZi Light & Pro, AdAway, Peter Lowe  •  Custom: " + customBlockedDomains.size());
+        tvSources.setTextColor(pal.textMuted);
+        tvSources.setTextSize(11f);
+        tvSources.setPadding(dp(2), dp(2), dp(2), 0);
+        modCard.addView(tvSources);
+        body.addView(modCard);
+
+        // 4. Clean 2-Button Footer
         LinearLayout bottomRow = new LinearLayout(this);
         bottomRow.setOrientation(LinearLayout.HORIZONTAL);
 
-        Button btnSync = createSecondaryButton(isSyncingFilters ? "Updating Lists..." : "Update Lists", IC_RELOAD);
+        Button btnSync = createSecondaryButton(isSyncingFilters ? "Updating..." : "Update Lists", IC_RELOAD);
+        btnSync.setGravity(Gravity.CENTER);
         btnSync.setEnabled(!isSyncingFilters);
         activeShieldSyncBtn = btnSync;
         LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(0, dp(39), 1f);
-        if (!isHome) sLp.setMargins(0, 0, dp(8), 0);
+        sLp.setMargins(0, 0, dp(8), 0);
         btnSync.setOnClickListener(v -> {
             btnSync.setEnabled(false);
-            btnSync.setText("Updating Lists...");
+            btnSync.setText("Updating...");
             loadBinaryAndSyncFilterLists(true);
         });
         bottomRow.addView(btnSync, sLp);
@@ -1644,6 +2141,7 @@ public class MainActivity extends AppCompatActivity {
                     Color.parseColor("#12FBBF24"),
                     Color.parseColor("#44FBBF24"),
                     Color.parseColor(pal.statusWarnHex));
+            btnAllow.setGravity(Gravity.CENTER);
             btnAllow.setOnClickListener(v -> {
                 if (allowlisted) allowlistDomains.remove(host);
                 else allowlistDomains.add(host);
@@ -1653,14 +2151,65 @@ public class MainActivity extends AppCompatActivity {
                 dialog.dismiss();
             });
             bottomRow.addView(btnAllow, new LinearLayout.LayoutParams(0, dp(39), 1f));
+        } else {
+            Button btnCustom = createSecondaryButton("Block Domain", IC_PLUS);
+            btnCustom.setGravity(Gravity.CENTER);
+            btnCustom.setOnClickListener(v -> {
+                dialog.dismiss();
+                showCustomBlockDomainDialog();
+            });
+            bottomRow.addView(btnCustom, new LinearLayout.LayoutParams(0, dp(39), 1f));
         }
-        outer.addView(bottomRow);
+        body.addView(bottomRow);
 
+        outer.addView(sc, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         dialog.setOnDismissListener(d -> {
             activeShieldStatusTv = null;
             activeShieldSyncBtn = null;
+            pushLiveStatsToHomeAndShield();
         });
 
+        showGlassModal(dialog, outer, false);
+    }
+
+    private void showCustomBlockDomainDialog() {
+        StudioPalette pal = getPalette();
+        Dialog dialog = new Dialog(this);
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+
+        LinearLayout outer = createModalOuterContainer();
+        outer.addView(createModalHeader("Custom Blocklist", IC_SHIELD, dialog::dismiss));
+
+        EditText etDom = new EditText(this);
+        etDom.setHint("e.g. ads.example.com");
+        etDom.setTextColor(pal.textPrimary);
+        etDom.setHintTextColor(pal.textMuted);
+        etDom.setBackground(makeGlassDrawable(pal.inputTop, pal.inputBot, pal.inputRim, 12, 1));
+        etDom.setPadding(dp(12), dp(10), dp(12), dp(10));
+        etDom.setSingleLine(true);
+        etDom.setTextSize(13.5f);
+        LinearLayout.LayoutParams eLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(42));
+        eLp.setMargins(0, 0, 0, dp(10));
+        outer.addView(etDom, eLp);
+
+        Button btnAdd = createPrimaryButton("Add Domain to Blocklist", IC_PLUS);
+        btnAdd.setGravity(Gravity.CENTER);
+        btnAdd.setOnClickListener(v -> {
+            String dom = etDom.getText().toString().trim().toLowerCase(Locale.US)
+                    .replace("https://", "").replace("http://", "");
+            int slash = dom.indexOf('/');
+            if (slash != -1) dom = dom.substring(0, slash);
+            if (!dom.contains(".")) {
+                Toast.makeText(this, "Enter a valid domain", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            customBlockedDomains.add(dom);
+            hostVerdictCache.clear();
+            prefs.edit().putStringSet("custom_blocked", customBlockedDomains).apply();
+            Toast.makeText(this, "Blocked: " + dom, Toast.LENGTH_SHORT).show();
+            dialog.dismiss();
+        });
+        outer.addView(btnAdd, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(40)));
         showGlassModal(dialog, outer, false);
     }
 
@@ -2677,6 +3226,7 @@ public class MainActivity extends AppCompatActivity {
 
     private void loadNovaHome(WebView webView) {
         isOnHomePage = true;
+        tabHomeState.put(webView, true);
         StudioPalette pal = getPalette();
         int rulesCount = getTotalActiveRulesCount();
         String formattedRules = String.format(Locale.US, "%,d", rulesCount);
@@ -2722,7 +3272,7 @@ public class MainActivity extends AppCompatActivity {
             .append(".qbtn{flex:1;padding:12px 10px;border-radius:16px;color:").append(text).append(";font-size:12.5px;font-weight:500;border:none;display:flex;align-items:center;justify-content:center;gap:8px;}")
             .append("</style></head><body>")
             .append("<div class='logo'>NOVA BROWSER</div>")
-            .append("<div class='tag'>Shield v5 &bull; <span id='nova-tag-rules'>").append(formattedRules).append("</span> Filter Rules &bull; 4x Turbo Engine</div>")
+            .append("<div class='tag'>Shield v6 &bull; <span id='nova-tag-rules'>").append(formattedRules).append("</span> Filter Rules &bull; 4x Turbo Engine</div>")
             .append("<form class='search-box glass' onsubmit=\"var q=document.getElementById('q').value.trim();if(q){window.location.href='").append(searchEngineUrl).append("'+encodeURIComponent(q);}return false;\">")
             .append("<input id='q' type='text' placeholder='Search with ").append(searchEngineName).append(" or enter URL...'/>")
             .append("<button type='submit'>GO</button></form>")
@@ -2748,7 +3298,7 @@ public class MainActivity extends AppCompatActivity {
             .append("</div></body></html>");
 
         webView.loadDataWithBaseURL("https://nova.browser", html.toString(), "text/html", "UTF-8", null);
-        etUrl.setText("");
+        setUrlBarTextSilently("");
         etUrl.setHint("Search " + searchEngineName + " or enter URL...");
         pageBlockedCount = 0;
         animateBarsToDp(54);
@@ -3534,6 +4084,12 @@ public class MainActivity extends AppCompatActivity {
             }
         }
 
+        if (!customBlockedDomains.isEmpty()) {
+            for (String custom : customBlockedDomains) {
+                if (cleanHost.equals(custom) || cleanHost.endsWith("." + custom)) return 1;
+            }
+        }
+
         if (SAFE_MAIN_DOMAINS.contains(cleanHost)) return 0;
 
         long[] trkArr = trackerHostHashes;
@@ -3549,23 +4105,52 @@ public class MainActivity extends AppCompatActivity {
             start = dot + 1;
         }
 
-        for (String prefix : AD_SUBDOMAIN_PREFIXES) {
-            if (cleanHost.startsWith(prefix)) return 1;
+        if (shieldMode >= SHIELD_MODE_STRICT) {
+            for (String prefix : AD_SUBDOMAIN_PREFIXES) {
+                if (cleanHost.startsWith(prefix)) return 1;
+            }
         }
         return 0;
+    }
+
+    private String stripTrackingParameters(String url) {
+        if (!isUrlTrackerStrip || url == null || url.indexOf('?') == -1) return url;
+        try {
+            Uri uri = Uri.parse(url);
+            Set<String> names = uri.getQueryParameterNames();
+            boolean changed = false;
+            for (String n : names) {
+                if (TRACKING_QUERY_PARAMS.contains(n.toLowerCase(Locale.US))) {
+                    changed = true;
+                    break;
+                }
+            }
+            if (!changed) return url;
+            Uri.Builder b = uri.buildUpon().clearQuery();
+            for (String n : names) {
+                if (!TRACKING_QUERY_PARAMS.contains(n.toLowerCase(Locale.US))) {
+                    for (String v : uri.getQueryParameters(n)) {
+                        b.appendQueryParameter(n, v);
+                    }
+                }
+            }
+            return b.build().toString();
+        } catch (Exception e) {
+            return url;
+        }
     }
 
     private WebResourceResponse createBlockedResponse() {
         return new WebResourceResponse("text/plain", "UTF-8", ABORT_STREAM);
     }
 
-    private String getShieldJs(boolean aggressive) {
-        if (aggressive && cachedShieldJsAgg != null) return cachedShieldJsAgg;
-        if (!aggressive && cachedShieldJsNorm != null) return cachedShieldJsNorm;
+    private String buildShieldJs() {
+        String aggFlag = isAggressiveInterstitialBlock ? "true" : "false";
+        String cookieFlag = isCookieBannerBlock ? "true" : "false";
+        String fpFlag = isFingerprintProtect ? "true" : "false";
 
-        String aggFlag = aggressive ? "true" : "false";
-        String js = "(function(){"
-            + "if(window.__novaShieldV7)return;window.__novaShieldV7=true;"
+        return "(function(){"
+            + "if(window.__novaShieldV8)return;window.__novaShieldV8=true;"
             + "function checkBlocked(u){"
             + "try{if(!u)return false;var s=u.toString();"
             + "if(window.NovaShield&&window.NovaShield.isBlocked(s))return true;}catch(e){}return false;}"
@@ -3586,23 +4171,29 @@ public class MainActivity extends AppCompatActivity {
             + "XMLHttpRequest.prototype.send=function(){"
             + "if(this.__blocked){this.dispatchEvent(new Event('error'));return;}"
             + "return origSend.apply(this,arguments);};"
+            + "if(navigator.sendBeacon){var origBeacon=navigator.sendBeacon.bind(navigator);"
+            + "navigator.sendBeacon=function(u,d){if(checkBlocked(u))return false;return origBeacon(u,d);};}"
             + "var origWinOpen=window.open;"
             + "window.open=function(u){if(!u||checkBlocked(u))return null;return origWinOpen.apply(this,arguments);};"
             + "var origParse=JSON.parse;"
             + "JSON.parse=function(t){var r=origParse.apply(this,arguments);"
             + "if(r&&typeof r==='object'&&(r.adPlacements||r.playerAds||r.adSlots)){"
             + "delete r.adPlacements;delete r.playerAds;delete r.adSlots;}return r;};"
-            + "var st=document.createElement('style');"
-            + "st.innerHTML='ins.adsbygoogle,.adsbygoogle,[id*=\"google_ads\"],[id*=\"div-gpt-ad\"],[class*=\"ad-banner\"],"
+            + "var css='ins.adsbygoogle,.adsbygoogle,[id*=\"google_ads\"],[id*=\"div-gpt-ad\"],[class*=\"ad-banner\"],"
             + "[class*=\"banner-ad\"],[class*=\"ad-container\"],[class*=\"ad-wrapper\"],[class*=\"ad-slot\"],"
             + "[class*=\"ad-overlay\"],[class*=\"ad_overlay\"],[class*=\"interstitial\"],[id*=\"interstitial\"],"
-            + "[class*=\"popunder\"],[class*=\"sponsored-ad\"],[class*=\"cookie-banner\"],[id*=\"cookie-consent\"],"
-            + "iframe[src*=\"ads\"],iframe[src*=\"doubleclick\"],iframe[src*=\"googlesyndication\"],"
-            + "ytm-promoted-sparkles-web-renderer,ytm-ad-slot-renderer,ytd-ad-slot-renderer,"
-            + "ytd-promoted-sparkles-web-renderer,ytd-in-feed-ad-layout-renderer,ytm-companion-ad-renderer,"
-            + "#masthead-ad,#player-ads,.ytp-ad-overlay-container,.ytp-ad-text-overlay,"
+            + "[class*=\"popunder\"],[class*=\"sponsored-ad\"],iframe[src*=\"ads\"],iframe[src*=\"doubleclick\"],"
+            + "iframe[src*=\"googlesyndication\"],ytm-promoted-sparkles-web-renderer,ytm-ad-slot-renderer,"
+            + "ytd-ad-slot-renderer,ytd-promoted-sparkles-web-renderer,ytd-in-feed-ad-layout-renderer,"
+            + "ytm-companion-ad-renderer,#masthead-ad,#player-ads,.ytp-ad-overlay-container,.ytp-ad-text-overlay,"
             + "[data-testid=\"ad-slot\"],[data-testid=\"in-app-message\"]{display:none!important;visibility:hidden!important;height:0!important;}';"
-            + "(document.head||document.documentElement).appendChild(st);"
+            + "if(" + cookieFlag + "){css+='[class*=\"cookie-banner\"],[id*=\"cookie-consent\"],[id*=\"onetrust-banner\"],.onetrust-pc-dark-filter,.fc-consent-root,#qc-cmp2-container,[aria-label*=\"cookie consent\" i]{display:none!important;visibility:hidden!important;}';}"
+            + "var st=document.createElement('style');st.innerHTML=css;(document.head||document.documentElement).appendChild(st);"
+            + "if(" + fpFlag + "){try{"
+            + "Object.defineProperty(navigator,'hardwareConcurrency',{get:function(){return 4;}});"
+            + "Object.defineProperty(navigator,'deviceMemory',{get:function(){return 4;}});"
+            + "window.RTCPeerConnection=undefined;window.webkitRTCPeerConnection=undefined;"
+            + "}catch(e){}}"
             + "if(" + aggFlag + "){"
             + "var adClsRe=/interstitial|popunder|ad-overlay|ad_overlay|ad-modal|ad-popup|vignette|banner-ad|adframe/;"
             + "var adTxtRe=/close ad|are you 18\\+|confirm.*18\\+|advertisement|sponsored/i;"
@@ -3642,19 +4233,15 @@ public class MainActivity extends AppCompatActivity {
             + "else if(m.muted&&m.__novaMuted){m.muted=false;m.__novaMuted=false;}"
             + "if(isAd)m.__novaMuted=true;});}catch(e){}},550);}"
             + "})();";
-
-        if (aggressive) cachedShieldJsAgg = js;
-        else cachedShieldJsNorm = js;
-        return js;
     }
 
     private void injectNovaShieldHook(WebView view) {
         if (!isAdBlockEnabled || isNoJsBypassActive) return;
-        view.evaluateJavascript(getShieldJs(isAggressiveInterstitialBlock), null);
+        view.evaluateJavascript(buildShieldJs(), null);
     }
 
     // =========================================================================
-    // TAB ENGINE, WEBVIEW ACCELERATION & LIFECYCLE
+    // TAB ENGINE, LIVE THUMBNAIL CAPTURE, FULLSCREEN VIDEO & WEBVIEW ACCELERATION
     // =========================================================================
 
     private WebView getCurrentWebView() {
@@ -3662,7 +4249,58 @@ public class MainActivity extends AppCompatActivity {
         return tabs.get(currentTabIndex);
     }
 
+    private boolean isTabHome(WebView wv) {
+        if (wv == null) return true;
+        if (Boolean.TRUE.equals(tabHomeState.get(wv))) return true;
+        String u = wv.getUrl();
+        return u == null || u.isEmpty() || "about:blank".equals(u) || u.startsWith("https://nova.browser");
+    }
+
+    private String getCleanTabTitle(WebView wv) {
+        if (isTabHome(wv)) return "NOVA Home";
+        String t = wv.getTitle();
+        if (t != null && !t.trim().isEmpty() && !"about:blank".equalsIgnoreCase(t.trim()) && !t.startsWith("https://nova.browser")) {
+            return t.trim();
+        }
+        String u = wv.getUrl();
+        if (u != null) {
+            String host = Uri.parse(u).getHost();
+            if (host != null && !host.isEmpty()) return host;
+        }
+        return "New Tab";
+    }
+
+    private String getCleanTabSubtitle(WebView wv) {
+        if (isTabHome(wv)) return "nova://home";
+        String u = wv.getUrl();
+        if (u == null || u.isEmpty() || "about:blank".equals(u)) return "nova://home";
+        String host = Uri.parse(u).getHost();
+        return (host != null && !host.isEmpty()) ? host : u;
+    }
+
+    private void captureTabThumbnail(WebView wv) {
+        if (wv == null || wv.getWidth() <= 0 || wv.getHeight() <= 0) return;
+        try {
+            int targetW = 240;
+            float scale = (float) targetW / wv.getWidth();
+            int targetH = Math.max(160, Math.min(360, Math.round(wv.getHeight() * scale)));
+            Bitmap bmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.RGB_565);
+            Canvas c = new Canvas(bmp);
+            c.scale(scale, scale);
+            wv.draw(c);
+            Bitmap old = tabThumbnails.put(wv, bmp);
+            if (old != null && !old.isRecycled()) old.recycle();
+        } catch (Exception ignored) {}
+    }
+
     private void createNewTab(String initialUrl) {
+        createNewTab(initialUrl, true);
+    }
+
+    private void createNewTab(String initialUrl, boolean switchImmediately) {
+        WebView cur = getCurrentWebView();
+        if (cur != null && switchImmediately) captureTabThumbnail(cur);
+
         WebView webView = new WebView(this);
         webView.setLayoutParams(new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
@@ -3670,14 +4308,28 @@ public class MainActivity extends AppCompatActivity {
 
         setupWebView(webView);
         tabs.add(webView);
-        switchToTab(tabs.size() - 1);
 
-        if ("nova://home".equals(initialUrl)) loadNovaHome(webView);
-        else webView.loadUrl(initialUrl);
+        boolean home = initialUrl == null || initialUrl.isEmpty() || "nova://home".equals(initialUrl);
+        tabHomeState.put(webView, home);
+
+        if (switchImmediately) {
+            switchToTab(tabs.size() - 1);
+        } else {
+            btnTabs.setText(String.valueOf(tabs.size()));
+            webView.onPause();
+        }
+
+        if (home) loadNovaHome(webView);
+        else webView.loadUrl(stripTrackingParameters(initialUrl));
     }
 
     private void switchToTab(int index) {
         if (index < 0 || index >= tabs.size()) return;
+        WebView prev = getCurrentWebView();
+        if (prev != null && currentTabIndex != index) {
+            captureTabThumbnail(prev);
+        }
+
         for (int i = 0; i < tabs.size(); i++) {
             WebView tab = tabs.get(i);
             if (i == index) {
@@ -3698,17 +4350,17 @@ public class MainActivity extends AppCompatActivity {
         webContainer.addView(active);
         btnTabs.setText(String.valueOf(tabs.size()));
 
-        String url = active.getUrl();
-        isOnHomePage = (url == null || url.startsWith("https://nova.browser"));
+        isOnHomePage = isTabHome(active);
         if (isOnHomePage) {
-            etUrl.setText("");
+            setUrlBarTextSilently("");
             etUrl.setHint("Search " + searchEngineName + " or enter URL...");
             updateShieldToolbarIcon(false);
             animateBarsToDp(54);
             pushLiveStatsToHomeAndShield();
         } else {
-            etUrl.setText(url);
-            updateShieldToolbarIcon(!url.startsWith("https://") && !"about:blank".equals(url));
+            String url = active.getUrl();
+            setUrlBarTextSilently(url != null ? url : "");
+            updateShieldToolbarIcon(url != null && !url.startsWith("https://") && !"about:blank".equals(url));
             animateBarsToDp(46);
         }
     }
@@ -3716,17 +4368,119 @@ public class MainActivity extends AppCompatActivity {
     private void closeTab(int index) {
         if (index < 0 || index >= tabs.size()) return;
         WebView removed = tabs.remove(index);
+        boolean wasHome = isTabHome(removed);
         String lastUrl = removed.getUrl();
-        if (lastUrl != null && !lastUrl.startsWith("https://nova.browser")) {
+        if (!wasHome && lastUrl != null && !lastUrl.startsWith("https://nova.browser") && !"about:blank".equals(lastUrl)) {
             closedTabs.add(0, lastUrl);
         }
+        Bitmap thumb = tabThumbnails.remove(removed);
+        if (thumb != null && !thumb.isRecycled()) thumb.recycle();
+        tabHomeState.remove(removed);
+
         removed.stopLoading();
         removed.clearHistory();
         removed.removeAllViews();
         removed.destroy();
 
-        if (tabs.isEmpty()) createNewTab("nova://home");
+        if (tabs.isEmpty()) createNewTab("nova://home", true);
         else switchToTab(Math.min(index, tabs.size() - 1));
+    }
+
+    private void exitFullscreenVideo() {
+        if (customVideoView != null) {
+            fullscreenVideoContainer.removeView(customVideoView);
+            fullscreenVideoContainer.setVisibility(View.GONE);
+            customVideoView = null;
+        }
+        if (customVideoCallback != null) {
+            customVideoCallback.onCustomViewHidden();
+            customVideoCallback = null;
+        }
+        setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
+        rootLayout.setVisibility(View.VISIBLE);
+    }
+
+    private void showLinkLongPressDialog(String linkUrl) {
+        StudioPalette pal = getPalette();
+        Dialog dialog = new Dialog(this);
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+
+        LinearLayout outer = createModalOuterContainer();
+        outer.addView(createModalHeader("Link Options", IC_LINK, dialog::dismiss));
+
+        TextView tvUrl = new TextView(this);
+        tvUrl.setText(linkUrl);
+        tvUrl.setTextColor(pal.textMuted);
+        tvUrl.setTextSize(11.5f);
+        tvUrl.setSingleLine(true);
+        tvUrl.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        tvUrl.setPadding(dp(2), 0, dp(2), dp(10));
+        outer.addView(tvUrl);
+
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(40));
+        lp.setMargins(0, 0, 0, dp(7));
+
+        Button btnBg = createPrimaryButton("Open in Background Tab", IC_PLUS);
+        btnBg.setOnClickListener(v -> {
+            dialog.dismiss();
+            createNewTab(linkUrl, false);
+            Toast.makeText(this, "Opened in background tab (" + tabs.size() + ")", Toast.LENGTH_SHORT).show();
+        });
+        outer.addView(btnBg, lp);
+
+        Button btnNew = createSecondaryButton("Open in New Tab", IC_GLOBE);
+        btnNew.setOnClickListener(v -> { dialog.dismiss(); createNewTab(linkUrl, true); });
+        outer.addView(btnNew, lp);
+
+        Button btnCopy = createSecondaryButton("Copy Link Address", IC_COPY);
+        btnCopy.setOnClickListener(v -> {
+            dialog.dismiss();
+            ClipboardManager cb = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cb != null) {
+                cb.setPrimaryClip(ClipData.newPlainText("Link", stripTrackingParameters(linkUrl)));
+                Toast.makeText(this, "Clean link copied", Toast.LENGTH_SHORT).show();
+            }
+        });
+        outer.addView(btnCopy, lp);
+
+        Button btnShare = createSecondaryButton("Share Link", IC_SHARE);
+        btnShare.setOnClickListener(v -> {
+            dialog.dismiss();
+            Intent send = new Intent(Intent.ACTION_SEND);
+            send.setType("text/plain");
+            send.putExtra(Intent.EXTRA_TEXT, stripTrackingParameters(linkUrl));
+            startActivity(Intent.createChooser(send, "Share Link"));
+        });
+        outer.addView(btnShare, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(40)));
+
+        showGlassModal(dialog, outer, false);
+    }
+
+    private boolean handleExternalScheme(WebView view, String url) {
+        if (url.startsWith("http://") || url.startsWith("https://") || url.startsWith("about:") || url.startsWith("javascript:")) {
+            return false;
+        }
+        try {
+            if (url.startsWith("intent://")) {
+                Intent intent = Intent.parseUri(url, Intent.URI_INTENT_SCHEME);
+                if (intent.resolveActivity(getPackageManager()) != null) {
+                    startActivity(intent);
+                    return true;
+                }
+                String fallback = intent.getStringExtra("browser_fallback_url");
+                if (fallback != null && !fallback.isEmpty()) {
+                    view.loadUrl(fallback);
+                    return true;
+                }
+                return true;
+            }
+            Intent ext = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+            startActivity(ext);
+            return true;
+        } catch (Exception e) {
+            return true;
+        }
     }
 
     private void setupWebView(WebView webView) {
@@ -3740,7 +4494,7 @@ public class MainActivity extends AppCompatActivity {
         settings.setLoadWithOverviewMode(true);
         settings.setUseWideViewPort(true);
         settings.setJavaScriptCanOpenWindowsAutomatically(false);
-        settings.setSupportMultipleWindows(false);
+        settings.setSupportMultipleWindows(true);
         settings.setMediaPlaybackRequiresUserGesture(false);
         settings.setBlockNetworkImage(isDataSaver);
         settings.setTextZoom(textZoomPercent);
@@ -3750,19 +4504,27 @@ public class MainActivity extends AppCompatActivity {
         }
 
         if (defaultUserAgent == null) defaultUserAgent = settings.getUserAgentString();
+        if (isDesktopMode) {
+            settings.setUserAgentString("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36");
+        }
 
         webView.addJavascriptInterface(new NovaShieldBridge(), "NovaShield");
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, false);
 
         webView.setOnLongClickListener(v -> {
             WebView.HitTestResult res = webView.getHitTestResult();
-            if (res != null && (res.getType() == WebView.HitTestResult.IMAGE_TYPE
-                    || res.getType() == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE)) {
-                String imgUrl = res.getExtra();
-                if (imgUrl != null && !imgUrl.isEmpty()) {
-                    showImageLongPressDialog(webView, imgUrl);
-                    return true;
-                }
+            if (res == null) return false;
+            int type = res.getType();
+            String extra = res.getExtra();
+            if (extra == null || extra.isEmpty()) return false;
+
+            if (type == WebView.HitTestResult.IMAGE_TYPE || type == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE) {
+                showImageLongPressDialog(webView, extra);
+                return true;
+            }
+            if (type == WebView.HitTestResult.SRC_ANCHOR_TYPE) {
+                showLinkLongPressDialog(extra);
+                return true;
             }
             return false;
         });
@@ -3791,15 +4553,18 @@ public class MainActivity extends AppCompatActivity {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 String url = request.getUrl().toString();
-                if (url.startsWith("mailto:")) {
-                    Intent emailIntent = new Intent(Intent.ACTION_SENDTO, Uri.parse(url));
-                    startActivity(Intent.createChooser(emailIntent, "Contact Developer"));
+                if (handleExternalScheme(view, url)) {
                     return true;
                 }
                 if (isAdBlockEnabled && classifyBlockedRequest(request.getUrl().getHost(), url) != 0) {
                     adsBlockedCount++;
                     sessionBlockedCount++;
                     pageBlockedCount++;
+                    return true;
+                }
+                String cleaned = stripTrackingParameters(url);
+                if (!cleaned.equals(url)) {
+                    view.loadUrl(cleaned);
                     return true;
                 }
                 if (isHttpsFirst && url.startsWith("http://") && !url.contains("localhost") && !url.contains("127.0.0.1")) {
@@ -3812,17 +4577,18 @@ public class MainActivity extends AppCompatActivity {
             @Override
             public void onPageStarted(WebView view, String url, Bitmap favicon) {
                 super.onPageStarted(view, url, favicon);
-                boolean home = url == null || url.startsWith("https://nova.browser");
+                boolean home = url == null || url.isEmpty() || "about:blank".equals(url) || url.startsWith("https://nova.browser");
+                tabHomeState.put(view, home);
                 if (view == getCurrentWebView()) {
                     isOnHomePage = home;
                     pageBlockedCount = 0;
                     if (home) {
-                        etUrl.setText("");
+                        setUrlBarTextSilently("");
                         updateShieldToolbarIcon(false);
                         animateBarsToDp(54);
                     } else {
-                        etUrl.setText(url);
-                        updateShieldToolbarIcon(!url.startsWith("https://") && !"about:blank".equals(url));
+                        setUrlBarTextSilently(url);
+                        updateShieldToolbarIcon(!url.startsWith("https://"));
                         animateBarsToDp(46);
                     }
                     progressBar.setVisibility(View.VISIBLE);
@@ -3833,8 +4599,12 @@ public class MainActivity extends AppCompatActivity {
             @Override
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
-                boolean home = url == null || url.startsWith("https://nova.browser");
-                if (!home) injectNovaShieldHook(view);
+                boolean home = url == null || url.isEmpty() || "about:blank".equals(url) || url.startsWith("https://nova.browser");
+                tabHomeState.put(view, home);
+                if (!home) {
+                    injectNovaShieldHook(view);
+                    if (isForceDarkWeb) applyForceDarkCss(view);
+                }
                 if (view == getCurrentWebView()) {
                     isOnHomePage = home;
                     progressBar.setVisibility(View.GONE);
@@ -3876,6 +4646,78 @@ public class MainActivity extends AppCompatActivity {
             }
 
             @Override
+            public boolean onShowFileChooser(WebView webView, ValueCallback<Uri[]> filePathCallback, FileChooserParams fileChooserParams) {
+                if (fileUploadCallback != null) {
+                    fileUploadCallback.onReceiveValue(null);
+                }
+                fileUploadCallback = filePathCallback;
+                try {
+                    Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
+                    intent.addCategory(Intent.CATEGORY_OPENABLE);
+                    intent.setType("*/*");
+                    if (fileChooserParams != null && fileChooserParams.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE) {
+                        intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                    }
+                    fileChooserLauncher.launch(Intent.createChooser(intent, "Choose file to upload"));
+                    return true;
+                } catch (Exception e) {
+                    fileUploadCallback = null;
+                    Toast.makeText(MainActivity.this, "Could not open file chooser", Toast.LENGTH_SHORT).show();
+                    return false;
+                }
+            }
+
+            @Override
+            public void onShowCustomView(View view, CustomViewCallback callback) {
+                if (customVideoView != null) {
+                    callback.onCustomViewHidden();
+                    return;
+                }
+                customVideoView = view;
+                customVideoCallback = callback;
+                rootLayout.setVisibility(View.GONE);
+                fullscreenVideoContainer.setVisibility(View.VISIBLE);
+                fullscreenVideoContainer.addView(view, new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+                getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
+                setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+            }
+
+            @Override
+            public void onHideCustomView() {
+                exitFullscreenVideo();
+            }
+
+            @Override
+            public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, Message resultMsg) {
+                if (!isUserGesture) return false;
+                WebView.HitTestResult hit = view.getHitTestResult();
+                if (hit != null && hit.getExtra() != null && hit.getExtra().startsWith("http")) {
+                    String target = hit.getExtra();
+                    if (isAdBlockEnabled && classifyBlockedRequest(Uri.parse(target).getHost(), target) != 0) {
+                        return false;
+                    }
+                    createNewTab(target, true);
+                    return false;
+                }
+                WebView transportWv = new WebView(MainActivity.this);
+                transportWv.setWebViewClient(new WebViewClient() {
+                    @Override
+                    public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest req) {
+                        String u = req.getUrl().toString();
+                        if (!isAdBlockEnabled || classifyBlockedRequest(req.getUrl().getHost(), u) == 0) {
+                            createNewTab(u, true);
+                        }
+                        v.destroy();
+                        return true;
+                    }
+                });
+                ((WebView.WebViewTransport) resultMsg.obj).setWebView(transportWv);
+                resultMsg.sendToTarget();
+                return true;
+            }
+
+            @Override
             public void onPermissionRequest(PermissionRequest request) {
                 List<String> granted = new ArrayList<>();
                 for (String res : request.getResources()) {
@@ -3904,6 +4746,9 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onPause() {
         super.onPause();
+        isActivityResumed = false;
+        uiHandler.removeCallbacks(homeLiveSyncTicker);
+        saveOpenTabsSession();
         WebView wv = getCurrentWebView();
         if (wv != null) {
             wv.onPause();
@@ -3920,13 +4765,15 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onResume() {
         super.onResume();
+        isActivityResumed = true;
         WebView wv = getCurrentWebView();
         if (wv != null) {
             wv.onResume();
             wv.resumeTimers();
         }
         updateDownloadDockBadge();
-        if (isOnHomePage) pushLiveStatsToHomeAndShield();
+        uiHandler.removeCallbacks(homeLiveSyncTicker);
+        uiHandler.post(homeLiveSyncTicker);
     }
 
     @Override
@@ -3950,7 +4797,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     // =========================================================================
-    // DEVELOPER PAGE, TAB SWITCHER, BOOKMARKS, ASYNC HISTORY & UTILITIES
+    // DEVELOPER PAGE, VISUAL 2-COLUMN TAB SWITCHER, BOOKMARKS, HISTORY & UTILS
     // =========================================================================
 
     private void showAboutDeveloperDialog() {
@@ -3997,65 +4844,289 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void showTabSwitcherDialog() {
-        Dialog dialog = new Dialog(this);
+        WebView currentWv = getCurrentWebView();
+        if (currentWv != null) captureTabThumbnail(currentWv);
+
+        StudioPalette pal = getPalette();
+        Dialog dialog = new Dialog(this, android.R.style.Theme_Translucent_NoTitleBar);
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
 
-        LinearLayout outer = createModalOuterContainer();
-        outer.addView(createModalHeader("Open Tabs (" + tabs.size() + ")", IC_LINK, dialog::dismiss));
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(pal.bgTop);
+        root.setPadding(dp(12), dp(14), dp(12), dp(14));
 
-        ScrollView sc = new ScrollView(this);
-        LinearLayout list = new LinearLayout(this);
-        list.setOrientation(LinearLayout.VERTICAL);
-        sc.addView(list);
+        // Top Bar: Tabs + Count + Private Badge + Close All + Close Switcher
+        LinearLayout topHdr = new LinearLayout(this);
+        topHdr.setOrientation(LinearLayout.HORIZONTAL);
+        topHdr.setGravity(Gravity.CENTER_VERTICAL);
+        topHdr.setPadding(dp(4), dp(4), dp(4), dp(14));
 
-        for (int i = 0; i < tabs.size(); i++) {
-            final int idx = i;
-            WebView wv = tabs.get(i);
-            String title = wv.getTitle();
-            if (title == null || title.isEmpty() || (wv.getUrl() != null && wv.getUrl().startsWith("https://nova.browser"))) {
-                title = "NOVA Home";
-            }
-            boolean isActive = (i == currentTabIndex);
-            Button tb = isActive
-                    ? createPrimaryButton((i + 1) + ". " + title + "  [Active]", IC_CHECK)
-                    : createSecondaryButton((i + 1) + ". " + title + "  [Suspended]", IC_GLOBE);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(40));
-            lp.setMargins(0, 0, 0, dp(6));
-            tb.setOnClickListener(v -> { dialog.dismiss(); switchToTab(idx); });
-            list.addView(tb, lp);
+        TextView tvTitle = new TextView(this);
+        tvTitle.setText("Tabs");
+        tvTitle.setTextColor(pal.textPrimary);
+        tvTitle.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        tvTitle.setTextSize(20f);
+        topHdr.addView(tvTitle);
+
+        TextView tvCount = new TextView(this);
+        tvCount.setText(String.valueOf(tabs.size()));
+        tvCount.setTextColor(pal.textSecondary);
+        tvCount.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        tvCount.setTextSize(12f);
+        tvCount.setPadding(dp(9), dp(3), dp(9), dp(3));
+        tvCount.setBackground(makeGlassDrawable(pal.pillTop, pal.pillBot, pal.pillRim, 10, 1));
+        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        cLp.setMargins(dp(9), 0, 0, 0);
+        topHdr.addView(tvCount, cLp);
+
+        if (isIncognito) {
+            TextView tvPriv = new TextView(this);
+            tvPriv.setText("PRIVATE");
+            tvPriv.setTextColor(Color.parseColor("#C4B5FD"));
+            tvPriv.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+            tvPriv.setTextSize(9.5f);
+            tvPriv.setPadding(dp(8), dp(3), dp(8), dp(3));
+            tvPriv.setBackground(makeGlassDrawable(
+                    Color.parseColor("#2A8B5CF6"), Color.parseColor("#148B5CF6"),
+                    Color.parseColor("#558B5CF6"), 8, 1));
+            LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            pLp.setMargins(dp(8), 0, 0, 0);
+            topHdr.addView(tvPriv, pLp);
         }
-        outer.addView(sc, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        LinearLayout actions = new LinearLayout(this);
-        actions.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams aLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        aLp.setMargins(0, dp(8), 0, 0);
-
-        Button bNew = createPrimaryButton("New Tab", IC_PLUS);
-        LinearLayout.LayoutParams l1 = new LinearLayout.LayoutParams(0, dp(38), 1f);
-        l1.setMargins(0, 0, dp(6), 0);
-        bNew.setOnClickListener(v -> { dialog.dismiss(); createNewTab("nova://home"); });
-        actions.addView(bNew, l1);
-
-        if (!closedTabs.isEmpty()) {
-            Button bRe = createSecondaryButton("Reopen", IC_RELOAD);
-            LinearLayout.LayoutParams l2 = new LinearLayout.LayoutParams(0, dp(38), 1f);
-            l2.setMargins(0, 0, dp(6), 0);
-            bRe.setOnClickListener(v -> { dialog.dismiss(); createNewTab(closedTabs.remove(0)); });
-            actions.addView(bRe, l2);
-        }
+        topHdr.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
 
         if (tabs.size() > 1) {
-            Button bCls = createDangerButton("Close", IC_TRASH);
-            bCls.setOnClickListener(v -> { dialog.dismiss(); closeTab(currentTabIndex); });
-            actions.addView(bCls, new LinearLayout.LayoutParams(0, dp(38), 1f));
+            Button btnCloseAll = createDangerButton("Close All", 0);
+            btnCloseAll.setTextSize(11.5f);
+            btnCloseAll.setPadding(dp(11), 0, dp(11), 0);
+            LinearLayout.LayoutParams caLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34));
+            caLp.setMargins(0, 0, dp(8), 0);
+            btnCloseAll.setOnClickListener(v -> {
+                for (int i = tabs.size() - 1; i >= 0; i--) {
+                    WebView r = tabs.remove(i);
+                    Bitmap bmp = tabThumbnails.remove(r);
+                    if (bmp != null && !bmp.isRecycled()) bmp.recycle();
+                    tabHomeState.remove(r);
+                    r.stopLoading();
+                    r.removeAllViews();
+                    r.destroy();
+                }
+                createNewTab("nova://home", true);
+                dialog.dismiss();
+            });
+            topHdr.addView(btnCloseAll, caLp);
         }
 
-        outer.addView(actions, aLp);
-        showGlassModal(dialog, outer, false);
+        ImageButton btnDone = new ImageButton(this);
+        btnDone.setImageDrawable(icon(IC_CLOSE, pal.textPrimary, 17));
+        btnDone.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        btnDone.setBackground(makeGlassDrawable(pal.pillTop, pal.pillBot, pal.pillRim, 11, 1));
+        btnDone.setOnClickListener(v -> dialog.dismiss());
+        topHdr.addView(btnDone, new LinearLayout.LayoutParams(dp(36), dp(36)));
+        root.addView(topHdr);
+
+        // 2-Column Visual Preview Grid
+        ScrollView sc = new ScrollView(this);
+        sc.setVerticalScrollBarEnabled(false);
+        LinearLayout gridRows = new LinearLayout(this);
+        gridRows.setOrientation(LinearLayout.VERTICAL);
+        sc.addView(gridRows);
+
+        for (int i = 0; i < tabs.size(); i += 2) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            rLp.setMargins(0, 0, 0, dp(10));
+
+            for (int col = 0; col < 2; col++) {
+                int idx = i + col;
+                if (idx < tabs.size()) {
+                    LinearLayout card = buildTabPreviewCard(idx, dialog);
+                    LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(0, dp(215), 1f);
+                    if (col == 0) cardLp.setMargins(0, 0, dp(10), 0);
+                    row.addView(card, cardLp);
+                } else {
+                    row.addView(new View(this), new LinearLayout.LayoutParams(0, dp(215), 1f));
+                }
+            }
+            gridRows.addView(row, rLp);
+        }
+
+        root.addView(sc, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        // Floating Bottom Action Bar
+        LinearLayout dock = new LinearLayout(this);
+        dock.setOrientation(LinearLayout.HORIZONTAL);
+        dock.setGravity(Gravity.CENTER_VERTICAL);
+        dock.setPadding(dp(8), dp(8), dp(8), dp(8));
+        dock.setBackground(makeGlassDrawable(pal.barTop, pal.barBot, pal.rim, 18, 1));
+        LinearLayout.LayoutParams dockLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        dockLp.setMargins(0, dp(10), 0, 0);
+
+        Button btnNewTab = createPrimaryButton("New Tab", IC_PLUS);
+        btnNewTab.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams ntLp = new LinearLayout.LayoutParams(0, dp(40), 1.3f);
+        ntLp.setMargins(0, 0, dp(8), 0);
+        btnNewTab.setOnClickListener(v -> {
+            dialog.dismiss();
+            createNewTab("nova://home", true);
+        });
+        dock.addView(btnNewTab, ntLp);
+
+        Button btnPriv = createSecondaryButton(isIncognito ? "Private: ON" : "Private", IC_PRIVATE);
+        btnPriv.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams pvLp = new LinearLayout.LayoutParams(0, dp(40), 1f);
+        if (!closedTabs.isEmpty()) pvLp.setMargins(0, 0, dp(8), 0);
+        btnPriv.setOnClickListener(v -> {
+            dialog.dismiss();
+            toggleIncognitoMode();
+        });
+        dock.addView(btnPriv, pvLp);
+
+        if (!closedTabs.isEmpty()) {
+            Button btnReopen = createSecondaryButton("Reopen", IC_RELOAD);
+            btnReopen.setGravity(Gravity.CENTER);
+            btnReopen.setOnClickListener(v -> {
+                dialog.dismiss();
+                createNewTab(closedTabs.remove(0), true);
+            });
+            dock.addView(btnReopen, new LinearLayout.LayoutParams(0, dp(40), 0.9f));
+        }
+
+        root.addView(dock, dockLp);
+
+        dialog.setContentView(root);
+        if (dialog.getWindow() != null) {
+            dialog.getWindow().setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+            dialog.getWindow().setStatusBarColor(pal.bgTop);
+        }
+        dialog.show();
+    }
+
+    private LinearLayout buildTabPreviewCard(int index, Dialog parentDialog) {
+        StudioPalette pal = getPalette();
+        WebView wv = tabs.get(index);
+        boolean isActive = (index == currentTabIndex);
+        boolean isHome = isTabHome(wv);
+        String title = getCleanTabTitle(wv);
+        String subtitle = getCleanTabSubtitle(wv);
+
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setClipToPadding(false);
+        card.setPadding(dp(8), dp(8), dp(8), dp(8));
+        card.setBackground(makeGlassDrawable(
+                pal.cardTop, pal.cardBot,
+                isActive ? Color.parseColor(pal.accentHex) : pal.cardRim,
+                16, isActive ? 2 : 1));
+
+        LinearLayout hdr = new LinearLayout(this);
+        hdr.setOrientation(LinearLayout.HORIZONTAL);
+        hdr.setGravity(Gravity.CENTER_VERTICAL);
+        hdr.setPadding(0, 0, 0, dp(6));
+
+        TextView tvMono = new TextView(this);
+        String mono = isHome ? "N" : subtitle.substring(0, 1).toUpperCase(Locale.US);
+        tvMono.setText(mono);
+        tvMono.setTextColor(isActive ? pal.primaryBtnText : pal.textPrimary);
+        tvMono.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        tvMono.setTextSize(10.5f);
+        tvMono.setGravity(Gravity.CENTER);
+        tvMono.setBackground(makeGlassDrawable(
+                isActive ? pal.primaryBtnTop : pal.pillTop,
+                isActive ? pal.primaryBtnBot : pal.pillBot,
+                pal.pillRim, 6, 1));
+        LinearLayout.LayoutParams mLp = new LinearLayout.LayoutParams(dp(20), dp(20));
+        mLp.setMargins(0, 0, dp(6), 0);
+        hdr.addView(tvMono, mLp);
+
+        TextView tvTitle = new TextView(this);
+        tvTitle.setText(title);
+        tvTitle.setTextColor(pal.textPrimary);
+        tvTitle.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        tvTitle.setTextSize(12f);
+        tvTitle.setSingleLine(true);
+        tvTitle.setEllipsize(TextUtils.TruncateAt.END);
+        hdr.addView(tvTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        ImageButton btnX = new ImageButton(this);
+        btnX.setImageDrawable(icon(IC_CLOSE, pal.textSecondary, 13));
+        btnX.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        btnX.setBackground(makeGlassDrawable(pal.pillTop, pal.pillBot, Color.TRANSPARENT, 8, 0));
+        btnX.setOnClickListener(v -> {
+            closeTab(index);
+            parentDialog.dismiss();
+            if (!tabs.isEmpty()) showTabSwitcherDialog();
+        });
+        hdr.addView(btnX, new LinearLayout.LayoutParams(dp(24), dp(24)));
+        card.addView(hdr);
+
+        FrameLayout previewBox = new FrameLayout(this);
+        previewBox.setBackground(makeGlassDrawable(pal.inputTop, pal.inputBot, pal.cardRim, 11, 1));
+        previewBox.setPadding(dp(1), dp(1), dp(1), dp(1));
+
+        Bitmap thumb = tabThumbnails.get(wv);
+        if (thumb != null && !thumb.isRecycled()) {
+            ImageView ivThumb = new ImageView(this);
+            ivThumb.setImageBitmap(thumb);
+            ivThumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            previewBox.addView(ivThumb, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        } else {
+            LinearLayout placeholder = new LinearLayout(this);
+            placeholder.setOrientation(LinearLayout.VERTICAL);
+            placeholder.setGravity(Gravity.CENTER);
+            TextView tvBig = new TextView(this);
+            tvBig.setText(isHome ? "NOVA" : mono);
+            tvBig.setTextColor(pal.textMuted);
+            tvBig.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+            tvBig.setTextSize(isHome ? 16f : 24f);
+            tvBig.setLetterSpacing(isHome ? 0.2f : 0f);
+            placeholder.addView(tvBig);
+            previewBox.addView(placeholder, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        }
+        card.addView(previewBox, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        LinearLayout foot = new LinearLayout(this);
+        foot.setOrientation(LinearLayout.HORIZONTAL);
+        foot.setGravity(Gravity.CENTER_VERTICAL);
+        foot.setPadding(dp(2), dp(6), dp(2), 0);
+
+        TextView tvSub = new TextView(this);
+        tvSub.setText(subtitle);
+        tvSub.setTextColor(pal.textMuted);
+        tvSub.setTextSize(10.5f);
+        tvSub.setSingleLine(true);
+        tvSub.setEllipsize(TextUtils.TruncateAt.END);
+        foot.addView(tvSub, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        if (isActive) {
+            TextView tvAct = new TextView(this);
+            tvAct.setText("ACTIVE");
+            tvAct.setTextColor(Color.parseColor(pal.statusSuccessHex));
+            tvAct.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+            tvAct.setTextSize(9f);
+            foot.addView(tvAct);
+        }
+        card.addView(foot);
+
+        card.setOnClickListener(v -> {
+            parentDialog.dismiss();
+            switchToTab(index);
+        });
+        return card;
     }
 
     private void showPerformanceOptimizerDialog() {
+        final String syncedRam = getRamUsageMb();
+        pushLiveStatsToHomeAndShield(syncedRam);
         StudioPalette pal = getPalette();
         Dialog dialog = new Dialog(this);
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
@@ -4065,7 +5136,7 @@ public class MainActivity extends AppCompatActivity {
 
         LinearLayout card = createGlassCard();
         TextView tv = new TextView(this);
-        tv.setText("JVM Heap Used: " + getRamUsageMb() + "\n"
+        tv.setText("JVM Heap Used: " + syncedRam + "\n"
                 + "Blocklist Index: Binary FNV-1a (~1.4 MB, ~4ms Load)\n"
                 + "Active Filter Rules: " + String.format(Locale.US, "%,d", getTotalActiveRulesCount()) + "\n"
                 + "Host Cache Entries: " + hostVerdictCache.size() + " / " + MAX_HOST_CACHE + "\n"
