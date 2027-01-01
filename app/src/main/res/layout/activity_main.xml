@@ -36,24 +36,43 @@
                 android:padding="9dp"
                 android:contentDescription="Shield" />
 
-            <EditText
-                android:id="@+id/etUrl"
+            <!-- URL Input Pill + 1-Tap Quick-Clear Button -->
+            <FrameLayout
+                android:id="@+id/urlBarWrap"
                 android:layout_width="0dp"
                 android:layout_height="38dp"
                 android:layout_weight="1"
                 android:layout_marginStart="6dp"
-                android:layout_marginEnd="6dp"
-                android:hint="Search or enter URL..."
-                android:textColor="#F4F4F5"
-                android:textColorHint="#71717A"
-                android:fontFamily="sans-serif"
-                android:paddingStart="13dp"
-                android:paddingEnd="13dp"
-                android:singleLine="true"
-                android:selectAllOnFocus="true"
-                android:imeOptions="actionGo"
-                android:inputType="textUri"
-                android:textSize="13.5sp" />
+                android:layout_marginEnd="6dp">
+
+                <EditText
+                    android:id="@+id/etUrl"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:hint="Search or enter URL..."
+                    android:textColor="#F4F4F5"
+                    android:textColorHint="#71717A"
+                    android:fontFamily="sans-serif"
+                    android:paddingStart="13dp"
+                    android:paddingEnd="34dp"
+                    android:singleLine="true"
+                    android:selectAllOnFocus="true"
+                    android:imeOptions="actionGo"
+                    android:inputType="textUri"
+                    android:textSize="13.5sp" />
+
+                <ImageButton
+                    android:id="@+id/btnUrlClear"
+                    android:layout_width="30dp"
+                    android:layout_height="30dp"
+                    android:layout_gravity="end|center_vertical"
+                    android:layout_marginEnd="4dp"
+                    android:background="@android:color/transparent"
+                    android:scaleType="centerInside"
+                    android:padding="7dp"
+                    android:visibility="gone"
+                    android:contentDescription="Clear URL" />
+            </FrameLayout>
 
             <Button
                 android:id="@+id/btnTabs"
@@ -139,7 +158,7 @@
             android:progressBackgroundTint="#1F2229"
             android:visibility="gone" />
 
-        <!-- Main Webpage Container + Floating Autocomplete Suggestions Overlay -->
+        <!-- Main Webpage Container + Pull-to-Refresh Pill + Floating Autocomplete Overlay -->
         <FrameLayout
             android:id="@+id/webStageContainer"
             android:layout_width="match_parent"
@@ -150,6 +169,20 @@
                 android:id="@+id/webContainer"
                 android:layout_width="match_parent"
                 android:layout_height="match_parent" />
+
+            <TextView
+                android:id="@+id/tvPullRefreshPill"
+                android:layout_width="wrap_content"
+                android:layout_height="32dp"
+                android:layout_gravity="top|center_horizontal"
+                android:layout_marginTop="10dp"
+                android:gravity="center"
+                android:paddingStart="14dp"
+                android:paddingEnd="14dp"
+                android:text="Pull to refresh"
+                android:textSize="12sp"
+                android:fontFamily="sans-serif-medium"
+                android:visibility="gone" />
 
             <LinearLayout
                 android:id="@+id/layoutSuggestions"

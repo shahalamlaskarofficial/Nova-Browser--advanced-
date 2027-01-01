@@ -134,7 +134,7 @@ public class MainActivity extends AppCompatActivity {
     private static final String DEV_NAME = BrandConfig.DEV_NAME;
     private static final String DEV_EMAIL = BrandConfig.DEV_EMAIL;
     private static final String DEV_GITHUB = BrandConfig.GITHUB_PROFILE_URL;
-    private static final String APP_VERSION = "5.5";
+    private static final String APP_VERSION = "5.6";
     private static final int MAX_SYNCED_DOMAINS = 550000; // Up to 5.5 Lakh domains (0 MB JVM Heap via mmap!)
     private static final int MAX_HOST_CACHE = 320;        // Tight low-RAM cache
     private static final int MAX_ICON_CACHE = 32;
@@ -875,7 +875,8 @@ public class MainActivity extends AppCompatActivity {
     private final AtomicInteger suggestSeq = new AtomicInteger(0);
     private EditText etUrl, etFind;
     private ProgressBar progressBar;
-    private ImageButton btnShield, btnMenu, btnFindClose;
+    private ImageButton btnShield, btnMenu, btnFindClose, btnUrlClear;
+    private TextView tvPullRefreshPill;
     private ImageButton btnBack, btnForward, btnReload, btnHome, btnBookmarks, btnDownloads;
     private Button btnTabs, btnFindNext;
     private LinearLayout rootLayout, topBar, bottomBar, layoutFind, layoutSuggestions;
@@ -910,6 +911,11 @@ public class MainActivity extends AppCompatActivity {
     private String homeLayout = HOME_LAYOUT_NOVA;       // "nova" (default) or "safari"
     private String accentOverride = "auto";             // auto, platinum, ios_blue, emerald, amber, rose, violet
     private boolean isBottomAddressBar = false;         // false = Top (default), true = Bottom (Safari-style)
+    private boolean appliedBottomBarState = false;      // Prevents redundant rootLayout teardown on theme taps!
+    private float pullStartY = -1f;
+    private boolean pullReadyToReload = false;
+    private float urlSwipeStartX = 0f;
+    private float urlSwipeStartY = 0f;
     private int uiCornerDp = 16;                        // 10 = Sharp, 16 = Rounded, 22 = Pill
     private int homeGridCols = 4;                       // 4 or 5 columns
     private boolean homeShowHeader = true;
@@ -1188,6 +1194,8 @@ public class MainActivity extends AppCompatActivity {
         updateBubbleContainer = findViewById(R.id.updateBubbleContainer);
         onboardingOverlay = findViewById(R.id.onboardingOverlay);
         etUrl = findViewById(R.id.etUrl);
+        btnUrlClear = findViewById(R.id.btnUrlClear);
+        tvPullRefreshPill = findViewById(R.id.tvPullRefreshPill);
         etFind = findViewById(R.id.etFind);
         progressBar = findViewById(R.id.progressBar);
         btnShield = findViewById(R.id.btnShield);
@@ -1247,11 +1255,44 @@ public class MainActivity extends AppCompatActivity {
             return false;
         });
 
+        btnUrlClear.setOnClickListener(v -> {
+            etUrl.setText("");
+            etUrl.requestFocus();
+            hideSuggestions();
+            btnUrlClear.setVisibility(View.GONE);
+        });
+
+        // Chrome/Safari Horizontal Tab Swipe Gesture on Address Bar (when not actively typing)
+        etUrl.setOnTouchListener((v, event) -> {
+            if (etUrl.hasFocus() || tabs.size() < 2) return false;
+            int act = event.getAction();
+            if (act == MotionEvent.ACTION_DOWN) {
+                urlSwipeStartX = event.getX();
+                urlSwipeStartY = event.getY();
+            } else if (act == MotionEvent.ACTION_UP) {
+                float dx = event.getX() - urlSwipeStartX;
+                float dy = Math.abs(event.getY() - urlSwipeStartY);
+                if (Math.abs(dx) > dp(52) && Math.abs(dx) > dy * 1.6f) {
+                    int target = dx < 0
+                            ? (currentTabIndex + 1) % tabs.size()
+                            : (currentTabIndex - 1 + tabs.size()) % tabs.size();
+                    switchToTab(target);
+                    Toast.makeText(this, "Tab " + (target + 1) + " of " + tabs.size() + " • " + getCleanTabTitle(getCurrentWebView()), Toast.LENGTH_SHORT).show();
+                    return true;
+                }
+            }
+            return false;
+        });
+
         etUrl.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
+                boolean hasText = s != null && s.length() > 0;
+                if (btnUrlClear != null) {
+                    btnUrlClear.setVisibility(etUrl.hasFocus() && hasText ? View.VISIBLE : View.GONE);
+                }
                 if (suppressSuggestions || !etUrl.hasFocus()) return;
-                String q = s.toString().trim();
+                String q = s != null ? s.toString().trim() : "";
                 if (q.isEmpty()) {
                     hideSuggestions();
                     return;
@@ -1262,7 +1303,15 @@ public class MainActivity extends AppCompatActivity {
         });
 
         etUrl.setOnFocusChangeListener((v, hasFocus) -> {
-            if (!hasFocus) {
+            if (btnUrlClear != null) {
+                btnUrlClear.setVisibility(hasFocus && etUrl.length() > 0 ? View.VISIBLE : View.GONE);
+            }
+            if (hasFocus) {
+                WebView activeWv = getCurrentWebView();
+                if (activeWv != null && !isTabHome(activeWv) && activeWv.getUrl() != null) {
+                    showCurrentPageQuickBar(activeWv.getUrl());
+                }
+            } else {
                 uiHandler.postDelayed(this::hideSuggestions, 160);
             }
         });
@@ -1565,6 +1614,94 @@ public class MainActivity extends AppCompatActivity {
         });
     }
 
+    /** Chrome/Safari-style 1-tap Current Page Action Bar (Copy | Share | Clear) when focusing URL bar on a site. */
+    private void showCurrentPageQuickBar(String currentUrl) {
+        if (layoutSuggestions == null || currentUrl == null || currentUrl.isEmpty()) return;
+        StudioPalette pal = getPalette();
+        layoutSuggestions.removeAllViews();
+        int solidTop = pal.isLight ? Color.parseColor("#FCFFFFFF") : Color.parseColor("#FC13151B");
+        int solidBot = pal.isLight ? Color.parseColor("#FCF5F6F8") : Color.parseColor("#FC0E1015");
+        layoutSuggestions.setBackground(makeGlassDrawable(solidTop, solidBot, pal.modalRim, 16, 1));
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            layoutSuggestions.setElevation(dp(10));
+        }
+
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(8), dp(6), dp(8), dp(6));
+
+        LinearLayout info = new LinearLayout(this);
+        info.setOrientation(LinearLayout.VERTICAL);
+
+        TextView tvHost = new TextView(this);
+        String host = Uri.parse(currentUrl).getHost();
+        tvHost.setText(host != null && !host.isEmpty() ? host : "Current Page");
+        tvHost.setTextColor(pal.textPrimary);
+        tvHost.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        tvHost.setTextSize(12.5f);
+        tvHost.setSingleLine(true);
+        tvHost.setEllipsize(TextUtils.TruncateAt.END);
+        info.addView(tvHost);
+
+        TextView tvFull = new TextView(this);
+        tvFull.setText(currentUrl);
+        tvFull.setTextColor(pal.textMuted);
+        tvFull.setTextSize(10.8f);
+        tvFull.setSingleLine(true);
+        tvFull.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        info.addView(tvFull);
+
+        row.addView(info, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        ImageButton bCopy = new ImageButton(this);
+        bCopy.setPadding(0, 0, 0, 0);
+        bCopy.setImageDrawable(icon(IC_COPY, pal.textPrimary, 16));
+        bCopy.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        bCopy.setBackground(makeGlassDrawable(pal.pillTop, pal.pillBot, pal.pillRim, 10, 1));
+        LinearLayout.LayoutParams b1Lp = new LinearLayout.LayoutParams(dp(34), dp(34));
+        b1Lp.setMargins(dp(6), 0, dp(6), 0);
+        bCopy.setOnClickListener(v -> {
+            ClipboardManager cb = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cb != null) {
+                cb.setPrimaryClip(ClipData.newPlainText("URL", stripTrackingParameters(currentUrl)));
+                Toast.makeText(this, "Clean link copied", Toast.LENGTH_SHORT).show();
+            }
+            clearAddressBarFocus();
+        });
+        row.addView(bCopy, b1Lp);
+
+        ImageButton bShare = new ImageButton(this);
+        bShare.setPadding(0, 0, 0, 0);
+        bShare.setImageDrawable(icon(IC_SHARE, pal.textPrimary, 16));
+        bShare.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        bShare.setBackground(makeGlassDrawable(pal.pillTop, pal.pillBot, pal.pillRim, 10, 1));
+        LinearLayout.LayoutParams b2Lp = new LinearLayout.LayoutParams(dp(34), dp(34));
+        b2Lp.setMargins(0, 0, dp(6), 0);
+        bShare.setOnClickListener(v -> {
+            clearAddressBarFocus();
+            Intent send = new Intent(Intent.ACTION_SEND);
+            send.setType("text/plain");
+            send.putExtra(Intent.EXTRA_TEXT, stripTrackingParameters(currentUrl));
+            startActivity(Intent.createChooser(send, "Share via " + BrandConfig.APP_NAME));
+        });
+        row.addView(bShare, b2Lp);
+
+        ImageButton bEdit = new ImageButton(this);
+        bEdit.setPadding(0, 0, 0, 0);
+        bEdit.setImageDrawable(icon(IC_CLOSE, pal.textSecondary, 15));
+        bEdit.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        bEdit.setBackground(makeGlassDrawable(pal.pillTop, pal.pillBot, pal.pillRim, 10, 1));
+        bEdit.setOnClickListener(v -> {
+            etUrl.setText("");
+            hideSuggestions();
+        });
+        row.addView(bEdit, new LinearLayout.LayoutParams(dp(34), dp(34)));
+
+        layoutSuggestions.addView(row);
+        layoutSuggestions.setVisibility(View.VISIBLE);
+    }
+
     private void renderSuggestionDropdown(List<String[]> items) {
         if (items.isEmpty() || !etUrl.hasFocus()) {
             layoutSuggestions.setVisibility(View.GONE);
@@ -1782,6 +1919,13 @@ public class MainActivity extends AppCompatActivity {
         updateShieldToolbarIcon(false);
         btnMenu.setImageDrawable(icon(IC_MENU, pal.textPrimary, 19));
         btnFindClose.setImageDrawable(icon(IC_CLOSE, pal.textSecondary, 17));
+        if (btnUrlClear != null) {
+            btnUrlClear.setImageDrawable(icon(IC_CLOSE, pal.textMuted, 14));
+        }
+        if (tvPullRefreshPill != null) {
+            tvPullRefreshPill.setTextColor(pal.textPrimary);
+            tvPullRefreshPill.setBackground(makeGlassDrawable(pal.modalTop, pal.modalBot, pal.modalRim, 16, 1));
+        }
         btnBack.setImageDrawable(icon(IC_BACK, pal.textSecondary, 19));
         btnForward.setImageDrawable(icon(IC_FORWARD, pal.textSecondary, 19));
         btnReload.setImageDrawable(icon(IC_RELOAD, pal.textSecondary, 18));
@@ -1795,23 +1939,40 @@ public class MainActivity extends AppCompatActivity {
         updateDownloadDockBadge();
     }
 
-    /** Dynamically switches between Top Address Bar (default) and Bottom Safari-Style One-Handed Bar. */
+    /** Reorders Top/Bottom Address Bar ONLY when position actually changes (zero WebView detach flicker!). */
     private void applyToolbarPosition() {
         if (rootLayout == null || topBar == null || webStageContainer == null || bottomBar == null) return;
+        if (appliedBottomBarState == isBottomAddressBar) return;
+        appliedBottomBarState = isBottomAddressBar;
+
         rootLayout.removeAllViews();
+        LinearLayout.LayoutParams topLp = (LinearLayout.LayoutParams) topBar.getLayoutParams();
+        LinearLayout.LayoutParams botLp = (LinearLayout.LayoutParams) bottomBar.getLayoutParams();
+
         if (isBottomAddressBar) {
+            topLp.topMargin = dp(3);
+            topLp.bottomMargin = dp(2);
+            botLp.topMargin = dp(2);
+            botLp.bottomMargin = dp(5);
             rootLayout.addView(webStageContainer);
             rootLayout.addView(progressBar);
             rootLayout.addView(layoutFind);
             rootLayout.addView(topBar);
             rootLayout.addView(bottomBar);
         } else {
+            topLp.topMargin = dp(5);
+            topLp.bottomMargin = dp(4);
+            botLp.topMargin = dp(4);
+            botLp.bottomMargin = dp(5);
             rootLayout.addView(topBar);
             rootLayout.addView(layoutFind);
             rootLayout.addView(progressBar);
             rootLayout.addView(webStageContainer);
             rootLayout.addView(bottomBar);
         }
+        topBar.setLayoutParams(topLp);
+        bottomBar.setLayoutParams(botLp);
+
         if (layoutSuggestions != null && layoutSuggestions.getLayoutParams() instanceof FrameLayout.LayoutParams) {
             FrameLayout.LayoutParams sLp = (FrameLayout.LayoutParams) layoutSuggestions.getLayoutParams();
             sLp.gravity = isBottomAddressBar ? Gravity.BOTTOM : Gravity.TOP;
@@ -1819,7 +1980,7 @@ public class MainActivity extends AppCompatActivity {
         }
         if (updateBubbleContainer != null && updateBubbleContainer.getLayoutParams() instanceof FrameLayout.LayoutParams) {
             FrameLayout.LayoutParams uLp = (FrameLayout.LayoutParams) updateBubbleContainer.getLayoutParams();
-            uLp.bottomMargin = dp(isBottomAddressBar ? 124 : 66);
+            uLp.bottomMargin = dp(isBottomAddressBar ? 118 : 66);
             updateBubbleContainer.setLayoutParams(uLp);
         }
     }
@@ -3673,13 +3834,40 @@ public class MainActivity extends AppCompatActivity {
         showGlassModal(dialog, outer, true);
     }
 
-    /** Deep In-Place Customization Studio (iOS Safari Homepage, Bottom Bar, Accents, Shapes, Toggles & Wallpapers). */
+    /**
+     * Zero-Rebuild In-Place Customization Studio.
+     * Builds all 6 sections ONCE (zero ScrollView teardown, zero scroll jumps, zero swallowed clicks)
+     * and updates every button, border, icon, and header color cleanly in-place!
+     */
     private void showCustomizeThemeDialog() {
         Dialog dialog = new Dialog(this);
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
 
         LinearLayout outer = createModalOuterContainer();
-        outer.addView(createModalHeader("Customization Studio", IC_PALETTE, dialog::dismiss));
+
+        // Live-Updatable Header (icon + title + close X all refresh in-place on accent/theme change!)
+        LinearLayout hdr = new LinearLayout(this);
+        hdr.setOrientation(LinearLayout.HORIZONTAL);
+        hdr.setGravity(Gravity.CENTER_VERTICAL);
+        hdr.setPadding(dp(2), 0, dp(2), dp(10));
+
+        ImageView ivHdrPalette = new ImageView(this);
+        LinearLayout.LayoutParams ivLp = new LinearLayout.LayoutParams(dp(22), dp(22));
+        ivLp.setMargins(0, 0, dp(9), 0);
+        hdr.addView(ivHdrPalette, ivLp);
+
+        TextView tvHdrTitle = new TextView(this);
+        tvHdrTitle.setText("Customization Studio");
+        tvHdrTitle.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        tvHdrTitle.setTextSize(16.5f);
+        hdr.addView(tvHdrTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        ImageButton btnHdrX = new ImageButton(this);
+        btnHdrX.setPadding(0, 0, 0, 0);
+        btnHdrX.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        btnHdrX.setOnClickListener(v -> dialog.dismiss());
+        hdr.addView(btnHdrX, new LinearLayout.LayoutParams(dp(34), dp(34)));
+        outer.addView(hdr);
 
         ScrollView sc = new ScrollView(this);
         sc.setVerticalScrollBarEnabled(false);
@@ -3688,291 +3876,427 @@ public class MainActivity extends AppCompatActivity {
         sc.addView(body);
         outer.addView(sc, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        final Runnable[] rebuildStudioRef = new Runnable[1];
-        rebuildStudioRef[0] = () -> {
-            int savedScrollY = sc.getScrollY();
+        // Track all cards & section labels so their colors & corner radii update live in-place
+        final List<LinearLayout> allCards = new ArrayList<>();
+        final List<TextView> allLabels = new ArrayList<>();
+
+        // --- CARD 1: Homepage Theme Style & Address Bar Position ---
+        LinearLayout layoutCard = createGlassCard();
+        allCards.add(layoutCard);
+        TextView lblHomeStyle = makeSectionLabel("HOMEPAGE THEME STYLE");
+        allLabels.add(lblHomeStyle);
+        layoutCard.addView(lblHomeStyle);
+
+        LinearLayout layRow = new LinearLayout(this);
+        layRow.setOrientation(LinearLayout.HORIZONTAL);
+        Button btnNovaHome = createSecondaryButton("NOVA Studio", IC_HOME);
+        Button btnSafariHome = createSecondaryButton("iOS Safari", IC_GLOBE);
+        LinearLayout.LayoutParams l1 = new LinearLayout.LayoutParams(0, dp(40), 1f);
+        l1.setMargins(0, 0, dp(7), 0);
+        layRow.addView(btnNovaHome, l1);
+        layRow.addView(btnSafariHome, new LinearLayout.LayoutParams(0, dp(40), 1f));
+        layoutCard.addView(layRow);
+
+        TextView lblBarPos = makeSectionLabel("ADDRESS BAR POSITION");
+        lblBarPos.setPadding(dp(2), dp(11), 0, dp(6));
+        allLabels.add(lblBarPos);
+        layoutCard.addView(lblBarPos);
+
+        LinearLayout barRow = new LinearLayout(this);
+        barRow.setOrientation(LinearLayout.HORIZONTAL);
+        Button btnTopPos = createSecondaryButton("Top Bar", 0);
+        Button btnBotPos = createSecondaryButton("Bottom (Safari)", 0);
+        LinearLayout.LayoutParams bp1 = new LinearLayout.LayoutParams(0, dp(38), 1f);
+        bp1.setMargins(0, 0, dp(7), 0);
+        barRow.addView(btnTopPos, bp1);
+        barRow.addView(btnBotPos, new LinearLayout.LayoutParams(0, dp(38), 1f));
+        layoutCard.addView(barRow);
+        body.addView(layoutCard);
+
+        // --- CARD 2: 6 Studio Color Palettes ---
+        LinearLayout themeCard = createGlassCard();
+        allCards.add(themeCard);
+        TextView lblPalettes = makeSectionLabel("STUDIO COLOR PALETTES");
+        allLabels.add(lblPalettes);
+        themeCard.addView(lblPalettes);
+
+        final String[][] themes = {
+            {"Obsidian Matte", THEME_OBSIDIAN, "#1A1D24", "#111317", "#F4F4F5"},
+            {"AMOLED Carbon", THEME_CARBON, "#0E0F12", "#000000", "#E4E4E7"},
+            {"Nordic Slate", THEME_SLATE, "#1E293B", "#111827", "#E2E8F0"},
+            {"Warm Titanium", THEME_TITANIUM, "#272320", "#171513", "#E7E5E4"},
+            {"Forest Matte", THEME_SAGE, "#162621", "#0D1714", "#D1FAE5"},
+            {"Minimal Paper", THEME_PAPER, "#FFFFFF", "#EAECEF", "#18181B"}
+        };
+        final Button[] themeBtns = new Button[themes.length];
+        for (int i = 0; i < themes.length; i += 2) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            if (i < themes.length - 2) rLp.setMargins(0, 0, 0, dp(7));
+            for (int j = 0; j < 2 && (i + j) < themes.length; j++) {
+                int idx = i + j;
+                Button b = createStyledButton(themes[idx][0], 0,
+                        Color.parseColor(themes[idx][2]), Color.parseColor(themes[idx][3]),
+                        Color.TRANSPARENT, Color.parseColor(themes[idx][4]));
+                themeBtns[idx] = b;
+                LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(0, dp(40), 1f);
+                if (j == 0) bLp.setMargins(0, 0, dp(7), 0);
+                row.addView(b, bLp);
+            }
+            themeCard.addView(row, rLp);
+        }
+        body.addView(themeCard);
+
+        // --- CARD 3: 6 Custom Accent Swatches ---
+        LinearLayout accCard = createGlassCard();
+        allCards.add(accCard);
+        TextView lblAccents = makeSectionLabel("ACCENT COLOR SWATCH");
+        allLabels.add(lblAccents);
+        accCard.addView(lblAccents);
+
+        final String[][] accents = {
+            {"Auto", "auto", ""},
+            {"iOS Blue", "ios_blue", "#0A84FF"},
+            {"Emerald", "emerald", "#34D399"},
+            {"Amber", "amber", "#F59E0B"},
+            {"Rose", "rose", "#F43F5E"},
+            {"Violet", "violet", "#A78BFA"}
+        };
+        final Button[] accentBtns = new Button[accents.length];
+        for (int i = 0; i < accents.length; i += 3) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            if (i == 0) rLp.setMargins(0, 0, 0, dp(6));
+            for (int j = 0; j < 3 && (i + j) < accents.length; j++) {
+                int idx = i + j;
+                Button sb = createSecondaryButton(accents[idx][0], 0);
+                sb.setTextSize(11.8f);
+                sb.setGravity(Gravity.CENTER);
+                accentBtns[idx] = sb;
+                LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(0, dp(36), 1f);
+                if (j < 2) slp.setMargins(0, 0, dp(6), 0);
+                row.addView(sb, slp);
+            }
+            accCard.addView(row, rLp);
+        }
+        body.addView(accCard);
+
+        // --- CARD 4: Start Page Sections (Zero Truncation!) ---
+        LinearLayout secCard = createGlassCard();
+        allCards.add(secCard);
+        TextView lblSections = makeSectionLabel("START PAGE SECTIONS");
+        allLabels.add(lblSections);
+        secCard.addView(lblSections);
+
+        LinearLayout secRow1 = new LinearLayout(this);
+        secRow1.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams sr1Lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        sr1Lp.setMargins(0, 0, 0, dp(7));
+        Button btnSecHeader = createSecondaryButton("", IC_CHECK);
+        Button btnSecStats = createSecondaryButton("", IC_CHECK);
+        LinearLayout.LayoutParams s1Lp = new LinearLayout.LayoutParams(0, dp(39), 1f);
+        s1Lp.setMargins(0, 0, dp(7), 0);
+        secRow1.addView(btnSecHeader, s1Lp);
+        secRow1.addView(btnSecStats, new LinearLayout.LayoutParams(0, dp(39), 1f));
+        secCard.addView(secRow1, sr1Lp);
+
+        LinearLayout secRow2 = new LinearLayout(this);
+        secRow2.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams sr2Lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        sr2Lp.setMargins(0, 0, 0, dp(7));
+        Button btnSecFavs = createSecondaryButton("", IC_CHECK);
+        Button btnSecQuick = createSecondaryButton("", IC_CHECK);
+        LinearLayout.LayoutParams s2Lp = new LinearLayout.LayoutParams(0, dp(39), 1f);
+        s2Lp.setMargins(0, 0, dp(7), 0);
+        secRow2.addView(btnSecFavs, s2Lp);
+        secRow2.addView(btnSecQuick, new LinearLayout.LayoutParams(0, dp(39), 1f));
+        secCard.addView(secRow2, sr2Lp);
+
+        LinearLayout btnManageFavs = createCenteredActionPill(
+                "Manage Custom Favorites (" + loadCustomShortcuts().size() + " Pinned)", IC_STAR, false);
+        btnManageFavs.setOnClickListener(v -> {
+            dialog.dismiss();
+            showManageShortcutsDialog();
+        });
+        secCard.addView(btnManageFavs, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(38)));
+        body.addView(secCard);
+
+        // --- CARD 5: Shape, Density & Scroll ---
+        LinearLayout geoCard = createGlassCard();
+        allCards.add(geoCard);
+        TextView lblGeo = makeSectionLabel("SHAPE, DENSITY & SCROLL");
+        allLabels.add(lblGeo);
+        geoCard.addView(lblGeo);
+
+        LinearLayout cornerRow = new LinearLayout(this);
+        cornerRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams crLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        crLp.setMargins(0, 0, 0, dp(7));
+        final String[] cLbls = {"Sharp", "Rounded", "Pill"};
+        final int[] cVals = {10, 16, 22};
+        final Button[] cornerBtns = new Button[3];
+        for (int i = 0; i < 3; i++) {
+            Button cb = createSecondaryButton(cLbls[i], 0);
+            cb.setGravity(Gravity.CENTER);
+            cornerBtns[i] = cb;
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, dp(36), 1f);
+            if (i < 2) clp.setMargins(0, 0, dp(6), 0);
+            cornerRow.addView(cb, clp);
+        }
+        geoCard.addView(cornerRow, crLp);
+
+        LinearLayout geoRow2 = new LinearLayout(this);
+        geoRow2.setOrientation(LinearLayout.HORIZONTAL);
+        Button btnGridCols = createSecondaryButton("", IC_LINK);
+        Button btnAutoHide = createSecondaryButton("", IC_BOLT);
+        LinearLayout.LayoutParams g1Lp = new LinearLayout.LayoutParams(0, dp(39), 1f);
+        g1Lp.setMargins(0, 0, dp(7), 0);
+        geoRow2.addView(btnGridCols, g1Lp);
+        geoRow2.addView(btnAutoHide, new LinearLayout.LayoutParams(0, dp(39), 1f));
+        geoCard.addView(geoRow2);
+        body.addView(geoCard);
+
+        // --- CARD 6: Background Wallpaper & Dim ---
+        LinearLayout wpCard = createGlassCard();
+        allCards.add(wpCard);
+        TextView lblWp = makeSectionLabel("BACKGROUND WALLPAPER & DIM");
+        allLabels.add(lblWp);
+        wpCard.addView(lblWp);
+
+        LinearLayout dimRow = new LinearLayout(this);
+        dimRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams dmLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        dmLp.setMargins(0, 0, 0, dp(8));
+        final String[] dLbls = {"Dim: Soft", "Dim: Med", "Dim: Deep"};
+        final Button[] dimBtns = new Button[3];
+        for (int i = 0; i < 3; i++) {
+            Button db = createSecondaryButton(dLbls[i], 0);
+            db.setTextSize(11.5f);
+            db.setGravity(Gravity.CENTER);
+            dimBtns[i] = db;
+            LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(0, dp(35), 1f);
+            if (i < 2) dlp.setMargins(0, 0, dp(6), 0);
+            dimRow.addView(db, dlp);
+        }
+        wpCard.addView(dimRow, dmLp);
+
+        LinearLayout wpBtnRow = new LinearLayout(this);
+        wpBtnRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout btnPickWp = createCenteredActionPill("Pick Wallpaper", IC_IMAGE, true);
+        LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(0, dp(39), 1.2f);
+        pLp.setMargins(0, 0, dp(7), 0);
+        btnPickWp.setOnClickListener(v -> {
+            dialog.dismiss();
+            wallpaperPickerLauncher.launch("image/*");
+        });
+        wpBtnRow.addView(btnPickWp, pLp);
+
+        Button btnClearWp = createDangerButton("Reset", IC_TRASH);
+        btnClearWp.setGravity(Gravity.CENTER);
+        btnClearWp.setOnClickListener(v -> {
+            cachedWallpaperB64 = null;
+            BG_EXECUTOR.submit(() -> {
+                File wpFile = new File(getFilesDir(), "nova_home_wallpaper.b64");
+                if (wpFile.exists()) wpFile.delete();
+            });
+            refreshHomeAndThemeLive();
+            Toast.makeText(this, "Wallpaper reset", Toast.LENGTH_SHORT).show();
+        });
+        wpBtnRow.addView(btnClearWp, new LinearLayout.LayoutParams(0, dp(39), 0.8f));
+        wpCard.addView(wpBtnRow);
+        body.addView(wpCard);
+
+        // =====================================================================
+        // SINGLE IN-PLACE SYNC PASS (Updates Every Visual State with Zero Rebuild)
+        // =====================================================================
+        Runnable syncStudioInPlace = () -> {
             StudioPalette pal = getPalette();
             int accentCol = Color.parseColor(getEffectiveAccentHex(pal));
-            outer.setBackground(makeGlassDrawable(pal.modalTop, pal.modalBot, pal.modalRim, 22, 1));
-            body.removeAllViews();
+            int btnRad = Math.max(8, uiCornerDp - 4);
 
-            // 1. Homepage Layout Style: NOVA Studio (Default) | iOS Safari
-            LinearLayout layoutCard = createGlassCard();
-            layoutCard.addView(makeSectionLabel("HOMEPAGE THEME STYLE"));
-            LinearLayout layRow = new LinearLayout(this);
-            layRow.setOrientation(LinearLayout.HORIZONTAL);
+            // Update Outer Modal & Header (fixes stuck blue header icon!)
+            outer.setBackground(makeGlassDrawable(pal.modalTop, pal.modalBot, pal.modalRim, Math.min(24, uiCornerDp + 6), 1));
+            ivHdrPalette.setImageDrawable(icon(IC_PALETTE, accentCol, 19));
+            tvHdrTitle.setTextColor(pal.textPrimary);
+            btnHdrX.setImageDrawable(icon(IC_CLOSE, pal.textSecondary, 16));
+            btnHdrX.setBackground(makeGlassDrawable(pal.pillTop, pal.pillBot, pal.pillRim, 11, 1));
 
-            boolean isSafari = HOME_LAYOUT_SAFARI.equals(homeLayout);
-            Button btnNovaHome = !isSafari ? createPrimaryButton("NOVA Studio", IC_CHECK) : createSecondaryButton("NOVA Studio", IC_HOME);
-            LinearLayout.LayoutParams l1 = new LinearLayout.LayoutParams(0, dp(40), 1f);
-            l1.setMargins(0, 0, dp(7), 0);
-            btnNovaHome.setOnClickListener(v -> {
-                homeLayout = HOME_LAYOUT_NOVA;
-                prefs.edit().putString("home_layout_v55", homeLayout).apply();
-                refreshHomeAndThemeLive();
-                rebuildStudioRef[0].run();
-            });
-            layRow.addView(btnNovaHome, l1);
-
-            Button btnSafariHome = isSafari ? createPrimaryButton("iOS Safari", IC_CHECK) : createSecondaryButton("iOS Safari", IC_GLOBE);
-            btnSafariHome.setOnClickListener(v -> {
-                homeLayout = HOME_LAYOUT_SAFARI;
-                prefs.edit().putString("home_layout_v55", homeLayout).apply();
-                refreshHomeAndThemeLive();
-                rebuildStudioRef[0].run();
-            });
-            layRow.addView(btnSafariHome, new LinearLayout.LayoutParams(0, dp(40), 1f));
-            layoutCard.addView(layRow);
-
-            // Address Bar Position: Top (Default) | Bottom (Safari One-Handed)
-            TextView tvBarLbl = makeSectionLabel("ADDRESS BAR POSITION");
-            tvBarLbl.setPadding(dp(2), dp(11), 0, dp(6));
-            layoutCard.addView(tvBarLbl);
-
-            LinearLayout barRow = new LinearLayout(this);
-            barRow.setOrientation(LinearLayout.HORIZONTAL);
-            Button btnTopPos = !isBottomAddressBar ? createPrimaryButton("Top Bar", IC_CHECK) : createSecondaryButton("Top Bar", 0);
-            LinearLayout.LayoutParams bp1 = new LinearLayout.LayoutParams(0, dp(38), 1f);
-            bp1.setMargins(0, 0, dp(7), 0);
-            btnTopPos.setOnClickListener(v -> {
-                isBottomAddressBar = false;
-                prefs.edit().putBoolean("bottom_address_bar_v55", false).apply();
-                refreshHomeAndThemeLive();
-                rebuildStudioRef[0].run();
-            });
-            barRow.addView(btnTopPos, bp1);
-
-            Button btnBotPos = isBottomAddressBar ? createPrimaryButton("Bottom (Safari)", IC_CHECK) : createSecondaryButton("Bottom (Safari)", 0);
-            btnBotPos.setOnClickListener(v -> {
-                isBottomAddressBar = true;
-                prefs.edit().putBoolean("bottom_address_bar_v55", true).apply();
-                refreshHomeAndThemeLive();
-                rebuildStudioRef[0].run();
-            });
-            barRow.addView(btnBotPos, new LinearLayout.LayoutParams(0, dp(38), 1f));
-            layoutCard.addView(barRow);
-            body.addView(layoutCard);
-
-            // 2. 6 Minimal Studio Color Palettes
-            LinearLayout themeCard = createGlassCard();
-            themeCard.addView(makeSectionLabel("STUDIO COLOR PALETTES"));
-            String[][] themes = {
-                {"Obsidian Matte", THEME_OBSIDIAN, "#1A1D24", "#111317", "#F4F4F5"},
-                {"AMOLED Carbon", THEME_CARBON, "#0E0F12", "#000000", "#E4E4E7"},
-                {"Nordic Slate", THEME_SLATE, "#1E293B", "#111827", "#E2E8F0"},
-                {"Warm Titanium", THEME_TITANIUM, "#272320", "#171513", "#E7E5E4"},
-                {"Forest Matte", THEME_SAGE, "#162621", "#0D1714", "#D1FAE5"},
-                {"Minimal Paper", THEME_PAPER, "#FFFFFF", "#EAECEF", "#18181B"}
-            };
-            for (int i = 0; i < themes.length; i += 2) {
-                LinearLayout row = new LinearLayout(this);
-                row.setOrientation(LinearLayout.HORIZONTAL);
-                LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                rLp.setMargins(0, 0, 0, dp(7));
-                for (int j = 0; j < 2 && (i + j) < themes.length; j++) {
-                    final String label = themes[i + j][0];
-                    final String key = themes[i + j][1];
-                    boolean isSel = currentTheme.equals(key);
-                    Button btn = createStyledButton(label, isSel ? IC_CHECK : 0,
-                            Color.parseColor(themes[i + j][2]), Color.parseColor(themes[i + j][3]),
-                            isSel ? accentCol : pal.cardRim, Color.parseColor(themes[i + j][4]));
-                    LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(0, dp(40), 1f);
-                    if (j == 0) bLp.setMargins(0, 0, dp(7), 0);
-                    btn.setOnClickListener(v -> {
-                        currentTheme = key;
-                        prefs.edit().putString("nova_theme_v48", key).apply();
-                        refreshHomeAndThemeLive();
-                        rebuildStudioRef[0].run();
-                    });
-                    row.addView(btn, bLp);
-                }
-                themeCard.addView(row, rLp);
+            for (LinearLayout c : allCards) {
+                c.setBackground(makeGlassDrawable(pal.cardTop, pal.cardBot, pal.cardRim, uiCornerDp, 1));
             }
-            body.addView(themeCard);
-
-            // 3. Custom Accent Swatch Overrides
-            LinearLayout accCard = createGlassCard();
-            accCard.addView(makeSectionLabel("ACCENT COLOR SWATCH"));
-            String[][] accents = {
-                {"Auto", "auto", pal.accentHex},
-                {"iOS Blue", "ios_blue", "#0A84FF"},
-                {"Emerald", "emerald", "#34D399"},
-                {"Amber", "amber", "#F59E0B"},
-                {"Rose", "rose", "#F43F5E"},
-                {"Violet", "violet", "#A78BFA"}
-            };
-            for (int i = 0; i < accents.length; i += 3) {
-                LinearLayout row = new LinearLayout(this);
-                row.setOrientation(LinearLayout.HORIZONTAL);
-                LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                if (i == 0) rLp.setMargins(0, 0, 0, dp(6));
-                for (int j = 0; j < 3 && (i + j) < accents.length; j++) {
-                    final String aName = accents[i + j][0];
-                    final String aKey = accents[i + j][1];
-                    int swCol = Color.parseColor(accents[i + j][2]);
-                    boolean sel = accentOverride.equals(aKey);
-                    Button sb = createStyledButton(aName, 0,
-                            pal.pillTop, pal.pillBot,
-                            sel ? swCol : pal.cardRim,
-                            sel ? swCol : pal.textSecondary);
-                    sb.setTextSize(11.8f);
-                    LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(0, dp(36), 1f);
-                    if (j < 2) slp.setMargins(0, 0, dp(6), 0);
-                    sb.setOnClickListener(v -> {
-                        accentOverride = aKey;
-                        prefs.edit().putString("accent_override_v55", aKey).apply();
-                        refreshHomeAndThemeLive();
-                        rebuildStudioRef[0].run();
-                    });
-                    row.addView(sb, slp);
-                }
-                accCard.addView(row, rLp);
+            for (TextView l : allLabels) {
+                l.setTextColor(pal.textMuted);
             }
-            body.addView(accCard);
 
-            // 4. Homepage Elements Visibility (Safari Start Page Style Toggles)
-            LinearLayout secCard = createGlassCard();
-            secCard.addView(makeSectionLabel("START PAGE SECTIONS"));
-            addMenuPairRow(secCard,
-                "Header: " + (homeShowHeader ? "ON" : "OFF"), homeShowHeader ? IC_CHECK : IC_CLOSE, () -> {
-                    homeShowHeader = !homeShowHeader;
-                    prefs.edit().putBoolean("home_show_header_v55", homeShowHeader).apply();
-                    refreshHomeAndThemeLive();
-                    rebuildStudioRef[0].run();
-                },
-                "Privacy Card: " + (homeShowStats ? "ON" : "OFF"), homeShowStats ? IC_CHECK : IC_CLOSE, () -> {
-                    homeShowStats = !homeShowStats;
-                    prefs.edit().putBoolean("home_show_stats_v55", homeShowStats).apply();
-                    refreshHomeAndThemeLive();
-                    rebuildStudioRef[0].run();
-                });
-            addMenuPairRow(secCard,
-                "Favorites: " + (homeShowShortcuts ? "ON" : "OFF"), homeShowShortcuts ? IC_CHECK : IC_CLOSE, () -> {
-                    homeShowShortcuts = !homeShowShortcuts;
-                    prefs.edit().putBoolean("home_show_shortcuts_v55", homeShowShortcuts).apply();
-                    refreshHomeAndThemeLive();
-                    rebuildStudioRef[0].run();
-                },
-                "Quick Tools: " + (homeShowQuickTools ? "ON" : "OFF"), homeShowQuickTools ? IC_CHECK : IC_CLOSE, () -> {
-                    homeShowQuickTools = !homeShowQuickTools;
-                    prefs.edit().putBoolean("home_show_quick_tools_v55", homeShowQuickTools).apply();
-                    refreshHomeAndThemeLive();
-                    rebuildStudioRef[0].run();
-                });
+            // 1. Homepage Layout & Bar Position Buttons
+            boolean isSaf = HOME_LAYOUT_SAFARI.equals(homeLayout);
+            styleSelectBtnInPlace(btnNovaHome, !isSaf, !isSaf ? IC_CHECK : IC_HOME, btnRad, pal);
+            styleSelectBtnInPlace(btnSafariHome, isSaf, isSaf ? IC_CHECK : IC_GLOBE, btnRad, pal);
+            styleSelectBtnInPlace(btnTopPos, !isBottomAddressBar, !isBottomAddressBar ? IC_CHECK : 0, btnRad, pal);
+            styleSelectBtnInPlace(btnBotPos, isBottomAddressBar, isBottomAddressBar ? IC_CHECK : 0, btnRad, pal);
 
-            LinearLayout btnFavs = createCenteredActionPill("Manage Custom Favorites (" + loadCustomShortcuts().size() + " Pinned)", IC_STAR, false);
-            btnFavs.setOnClickListener(v -> {
-                dialog.dismiss();
-                showManageShortcutsDialog();
-            });
-            secCard.addView(btnFavs, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(38)));
-            body.addView(secCard);
-
-            // 5. Interface Geometry, Grid Density & Behavior
-            LinearLayout geoCard = createGlassCard();
-            geoCard.addView(makeSectionLabel("SHAPE, DENSITY & SCROLL"));
-
-            LinearLayout cornerRow = new LinearLayout(this);
-            cornerRow.setOrientation(LinearLayout.HORIZONTAL);
-            LinearLayout.LayoutParams crLp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            crLp.setMargins(0, 0, 0, dp(7));
-            String[] cLbls = {"Sharp", "Rounded", "Pill"};
-            int[] cVals = {10, 16, 22};
-            for (int i = 0; i < 3; i++) {
-                final int cv = cVals[i];
-                boolean sel = (uiCornerDp == cv);
-                Button cb = sel ? createPrimaryButton(cLbls[i], 0) : createSecondaryButton(cLbls[i], 0);
-                cb.setGravity(Gravity.CENTER);
-                LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, dp(36), 1f);
-                if (i < 2) clp.setMargins(0, 0, dp(6), 0);
-                cb.setOnClickListener(v -> {
-                    uiCornerDp = cv;
-                    prefs.edit().putInt("ui_corner_dp_v55", cv).apply();
-                    refreshHomeAndThemeLive();
-                    rebuildStudioRef[0].run();
-                });
-                cornerRow.addView(cb, clp);
+            // 2. 6 Palette Swatches
+            for (int k = 0; k < themes.length; k++) {
+                boolean sel = currentTheme.equals(themes[k][1]);
+                int tCol = Color.parseColor(themes[k][4]);
+                themeBtns[k].setBackground(makeGlassDrawable(
+                        Color.parseColor(themes[k][2]), Color.parseColor(themes[k][3]),
+                        sel ? accentCol : pal.cardRim, btnRad, sel ? 2 : 1));
+                themeBtns[k].setCompoundDrawablesWithIntrinsicBounds(sel ? icon(IC_CHECK, tCol, 15) : null, null, null, null);
+                themeBtns[k].setGravity(sel ? (Gravity.CENTER_VERTICAL | Gravity.START) : Gravity.CENTER);
             }
-            geoCard.addView(cornerRow, crLp);
 
-            addMenuPairRow(geoCard,
-                "Grid: " + homeGridCols + " Columns", IC_LINK, () -> {
-                    homeGridCols = (homeGridCols == 4) ? 5 : 4;
-                    prefs.edit().putInt("home_grid_cols_v55", homeGridCols).apply();
-                    refreshHomeAndThemeLive();
-                    rebuildStudioRef[0].run();
-                },
-                "Auto-Hide: " + (isAutoHideBars ? "ON" : "OFF"), IC_BOLT, () -> {
-                    isAutoHideBars = !isAutoHideBars;
-                    prefs.edit().putBoolean("auto_hide_bars_v55", isAutoHideBars).apply();
-                    if (!isAutoHideBars) animateBarsToDp(isOnHomePage ? 54 : 46);
-                    rebuildStudioRef[0].run();
-                });
-            body.addView(geoCard);
-
-            // 6. Custom Gallery Wallpaper + Dim Control
-            LinearLayout wpCard = createGlassCard();
-            wpCard.addView(makeSectionLabel("BACKGROUND WALLPAPER & DIM"));
-
-            LinearLayout dimRow = new LinearLayout(this);
-            dimRow.setOrientation(LinearLayout.HORIZONTAL);
-            LinearLayout.LayoutParams dmLp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            dmLp.setMargins(0, 0, 0, dp(8));
-            String[] dLbls = {"Dim: Soft", "Dim: Med", "Dim: Deep"};
-            for (int i = 0; i < 3; i++) {
-                final int dv = i;
-                boolean sel = (wallpaperDimLevel == dv);
-                Button db = sel ? createPrimaryButton(dLbls[i], 0) : createSecondaryButton(dLbls[i], 0);
-                db.setTextSize(11.5f);
-                db.setGravity(Gravity.CENTER);
-                LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(0, dp(35), 1f);
-                if (i < 2) dlp.setMargins(0, 0, dp(6), 0);
-                db.setOnClickListener(v -> {
-                    wallpaperDimLevel = dv;
-                    prefs.edit().putInt("wallpaper_dim_v55", dv).apply();
-                    refreshHomeAndThemeLive();
-                    rebuildStudioRef[0].run();
-                });
-                dimRow.addView(db, dlp);
+            // 3. 6 Accent Swatches
+            for (int k = 0; k < accents.length; k++) {
+                boolean sel = accentOverride.equals(accents[k][1]);
+                int swCol = accents[k][2].isEmpty() ? Color.parseColor(pal.accentHex) : Color.parseColor(accents[k][2]);
+                accentBtns[k].setBackground(makeGlassDrawable(
+                        pal.pillTop, pal.pillBot, sel ? swCol : pal.cardRim, btnRad, sel ? 2 : 1));
+                accentBtns[k].setTextColor(sel ? swCol : pal.textSecondary);
             }
-            wpCard.addView(dimRow, dmLp);
 
-            LinearLayout wpBtnRow = new LinearLayout(this);
-            wpBtnRow.setOrientation(LinearLayout.HORIZONTAL);
+            // 4. Start Page Sections (concise, zero ellipsis!)
+            styleToggleModuleButton(btnSecHeader, "Header: " + (homeShowHeader ? "ON" : "OFF"), homeShowHeader ? IC_CHECK : IC_CLOSE, homeShowHeader, pal);
+            styleToggleModuleButton(btnSecStats, "Stats: " + (homeShowStats ? "ON" : "OFF"), homeShowStats ? IC_CHECK : IC_CLOSE, homeShowStats, pal);
+            styleToggleModuleButton(btnSecFavs, "Favorites: " + (homeShowShortcuts ? "ON" : "OFF"), homeShowShortcuts ? IC_CHECK : IC_CLOSE, homeShowShortcuts, pal);
+            styleToggleModuleButton(btnSecQuick, "Quick Bar: " + (homeShowQuickTools ? "ON" : "OFF"), homeShowQuickTools ? IC_CHECK : IC_CLOSE, homeShowQuickTools, pal);
 
-            LinearLayout btnPickWp = createCenteredActionPill("Pick Wallpaper", IC_IMAGE, true);
-            LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(0, dp(39), 1.2f);
-            pLp.setMargins(0, 0, dp(7), 0);
-            btnPickWp.setOnClickListener(v -> {
-                dialog.dismiss();
-                wallpaperPickerLauncher.launch("image/*");
-            });
-            wpBtnRow.addView(btnPickWp, pLp);
+            // 5. Corner Style + Grid + Auto-Hide
+            for (int k = 0; k < 3; k++) {
+                styleSelectBtnInPlace(cornerBtns[k], uiCornerDp == cVals[k], 0, btnRad, pal);
+            }
+            styleToggleModuleButton(btnGridCols, "Grid: " + homeGridCols + " Cols", IC_LINK, true, pal);
+            styleToggleModuleButton(btnAutoHide, "Auto-Hide: " + (isAutoHideBars ? "ON" : "OFF"), IC_BOLT, isAutoHideBars, pal);
 
-            Button btnClearWp = createDangerButton("Reset", IC_TRASH);
-            btnClearWp.setGravity(Gravity.CENTER);
-            btnClearWp.setOnClickListener(v -> {
-                cachedWallpaperB64 = null;
-                BG_EXECUTOR.submit(() -> {
-                    File wpFile = new File(getFilesDir(), "nova_home_wallpaper.b64");
-                    if (wpFile.exists()) wpFile.delete();
-                });
-                refreshHomeAndThemeLive();
-                Toast.makeText(this, "Wallpaper reset", Toast.LENGTH_SHORT).show();
-            });
-            wpBtnRow.addView(btnClearWp, new LinearLayout.LayoutParams(0, dp(39), 0.8f));
-            wpCard.addView(wpBtnRow);
-            body.addView(wpCard);
-
-            sc.post(() -> sc.scrollTo(0, savedScrollY));
+            // 6. Wallpaper Dim Level
+            for (int k = 0; k < 3; k++) {
+                styleSelectBtnInPlace(dimBtns[k], wallpaperDimLevel == k, 0, btnRad, pal);
+            }
         };
 
-        rebuildStudioRef[0].run();
+        // Wire Click Listeners (Every single tap updates in-place with zero scroll jump!)
+        btnNovaHome.setOnClickListener(v -> {
+            homeLayout = HOME_LAYOUT_NOVA;
+            prefs.edit().putString("home_layout_v55", homeLayout).apply();
+            refreshHomeAndThemeLive();
+            syncStudioInPlace.run();
+        });
+        btnSafariHome.setOnClickListener(v -> {
+            homeLayout = HOME_LAYOUT_SAFARI;
+            prefs.edit().putString("home_layout_v55", homeLayout).apply();
+            refreshHomeAndThemeLive();
+            syncStudioInPlace.run();
+        });
+        btnTopPos.setOnClickListener(v -> {
+            isBottomAddressBar = false;
+            prefs.edit().putBoolean("bottom_address_bar_v55", false).apply();
+            refreshHomeAndThemeLive();
+            syncStudioInPlace.run();
+        });
+        btnBotPos.setOnClickListener(v -> {
+            isBottomAddressBar = true;
+            prefs.edit().putBoolean("bottom_address_bar_v55", true).apply();
+            refreshHomeAndThemeLive();
+            syncStudioInPlace.run();
+        });
+        for (int i = 0; i < themes.length; i++) {
+            final String key = themes[i][1];
+            themeBtns[i].setOnClickListener(v -> {
+                currentTheme = key;
+                prefs.edit().putString("nova_theme_v48", key).apply();
+                refreshHomeAndThemeLive();
+                syncStudioInPlace.run();
+            });
+        }
+        for (int i = 0; i < accents.length; i++) {
+            final String aKey = accents[i][1];
+            accentBtns[i].setOnClickListener(v -> {
+                accentOverride = aKey;
+                prefs.edit().putString("accent_override_v55", aKey).apply();
+                refreshHomeAndThemeLive();
+                syncStudioInPlace.run();
+            });
+        }
+        btnSecHeader.setOnClickListener(v -> {
+            homeShowHeader = !homeShowHeader;
+            prefs.edit().putBoolean("home_show_header_v55", homeShowHeader).apply();
+            refreshHomeAndThemeLive();
+            syncStudioInPlace.run();
+        });
+        btnSecStats.setOnClickListener(v -> {
+            homeShowStats = !homeShowStats;
+            prefs.edit().putBoolean("home_show_stats_v55", homeShowStats).apply();
+            refreshHomeAndThemeLive();
+            syncStudioInPlace.run();
+        });
+        btnSecFavs.setOnClickListener(v -> {
+            homeShowShortcuts = !homeShowShortcuts;
+            prefs.edit().putBoolean("home_show_shortcuts_v55", homeShowShortcuts).apply();
+            refreshHomeAndThemeLive();
+            syncStudioInPlace.run();
+        });
+        btnSecQuick.setOnClickListener(v -> {
+            homeShowQuickTools = !homeShowQuickTools;
+            prefs.edit().putBoolean("home_show_quick_tools_v55", homeShowQuickTools).apply();
+            refreshHomeAndThemeLive();
+            syncStudioInPlace.run();
+        });
+        for (int i = 0; i < 3; i++) {
+            final int cv = cVals[i];
+            cornerBtns[i].setOnClickListener(v -> {
+                uiCornerDp = cv;
+                prefs.edit().putInt("ui_corner_dp_v55", cv).apply();
+                refreshHomeAndThemeLive();
+                syncStudioInPlace.run();
+            });
+        }
+        btnGridCols.setOnClickListener(v -> {
+            homeGridCols = (homeGridCols == 4) ? 5 : 4;
+            prefs.edit().putInt("home_grid_cols_v55", homeGridCols).apply();
+            refreshHomeAndThemeLive();
+            syncStudioInPlace.run();
+        });
+        btnAutoHide.setOnClickListener(v -> {
+            isAutoHideBars = !isAutoHideBars;
+            prefs.edit().putBoolean("auto_hide_bars_v55", isAutoHideBars).apply();
+            if (!isAutoHideBars) animateBarsToDp(isOnHomePage ? 54 : 46);
+            syncStudioInPlace.run();
+        });
+        for (int i = 0; i < 3; i++) {
+            final int dv = i;
+            dimBtns[i].setOnClickListener(v -> {
+                wallpaperDimLevel = dv;
+                prefs.edit().putInt("wallpaper_dim_v55", dv).apply();
+                refreshHomeAndThemeLive();
+                syncStudioInPlace.run();
+            });
+        }
+
+        syncStudioInPlace.run();
         showGlassModal(dialog, outer, true);
+    }
+
+    private void styleSelectBtnInPlace(Button b, boolean selected, int icType, int radiusDp, StudioPalette pal) {
+        int topC = selected ? pal.primaryBtnTop : pal.pillTop;
+        int botC = selected ? pal.primaryBtnBot : pal.pillBot;
+        int txtC = selected ? pal.primaryBtnText : pal.textPrimary;
+        b.setBackground(makeGlassDrawable(topC, botC, pal.pillRim, radiusDp, 1));
+        b.setTextColor(txtC);
+        if (icType > 0) {
+            b.setCompoundDrawablesWithIntrinsicBounds(icon(icType, txtC, 15), null, null, null);
+            b.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+        } else {
+            b.setCompoundDrawablesWithIntrinsicBounds(null, null, null, null);
+            b.setGravity(Gravity.CENTER);
+        }
     }
 
     private void saveCustomWallpaperFromUri(Uri uri) {
@@ -5479,6 +5803,16 @@ public class MainActivity extends AppCompatActivity {
         rootLayout.setVisibility(View.VISIBLE);
     }
 
+    private void hidePullRefreshPill() {
+        if (tvPullRefreshPill == null || tvPullRefreshPill.getVisibility() != View.VISIBLE) return;
+        tvPullRefreshPill.animate()
+                .alpha(0f)
+                .translationY(0f)
+                .setDuration(140)
+                .withEndAction(() -> tvPullRefreshPill.setVisibility(View.GONE))
+                .start();
+    }
+
     private void showLinkLongPressDialog(String linkUrl) {
         StudioPalette pal = getPalette();
         Dialog dialog = new Dialog(this);
@@ -5590,10 +5924,37 @@ public class MainActivity extends AppCompatActivity {
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, false);
 
         webView.setOnTouchListener((v, event) -> {
-            if (event.getAction() == MotionEvent.ACTION_DOWN) {
+            int act = event.getAction();
+            if (act == MotionEvent.ACTION_DOWN) {
                 if (layoutSuggestions.getVisibility() == View.VISIBLE || etUrl.hasFocus()) {
                     clearAddressBarFocus();
                 }
+                pullStartY = (!isTabHome(webView) && webView.getScrollY() == 0) ? event.getRawY() : -1f;
+                pullReadyToReload = false;
+            } else if (act == MotionEvent.ACTION_MOVE && pullStartY >= 0f) {
+                if (webView.getScrollY() > 0) {
+                    pullStartY = -1f;
+                    hidePullRefreshPill();
+                } else {
+                    float dy = event.getRawY() - pullStartY;
+                    if (dy > dp(28) && tvPullRefreshPill != null) {
+                        if (tvPullRefreshPill.getVisibility() != View.VISIBLE) {
+                            tvPullRefreshPill.setVisibility(View.VISIBLE);
+                        }
+                        float clamped = Math.min(dp(64), (dy - dp(28)) * 0.45f);
+                        tvPullRefreshPill.setTranslationY(clamped);
+                        tvPullRefreshPill.setAlpha(Math.min(1f, (dy - dp(28)) / (float) dp(70)));
+                        pullReadyToReload = dy > dp(105);
+                        tvPullRefreshPill.setText(pullReadyToReload ? "Release to Refresh" : "Pull to Refresh");
+                    }
+                }
+            } else if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) {
+                if (pullReadyToReload && act == MotionEvent.ACTION_UP && !isTabHome(webView)) {
+                    webView.reload();
+                }
+                pullStartY = -1f;
+                pullReadyToReload = false;
+                hidePullRefreshPill();
             }
             return false;
         });
@@ -6021,11 +6382,11 @@ public class MainActivity extends AppCompatActivity {
     // =========================================================================
 
     private static final String CURRENT_RELEASE_PATCH_NOTES =
-            "• Brand New Flagship App Logo: Precision brushed-titanium NOVA Prism emblem with emerald star spark.\n"
-            + "• Optional iOS Safari Start Page: Switch between NOVA Studio (default) and authentic iOS Safari homepage with Privacy Report & squircle favorites.\n"
-            + "• Deep Customization Studio: Bottom Safari Address Bar toggle, 7 custom accent swatches, Sharp/Rounded/Pill corners, 4/5-col grid, custom pinned favorites, and wallpaper dim controls.\n"
-            + "• Auto-Delete Old Update Files: Automatically cleans downloaded OTA installer APKs right after an update completes.\n"
-            + "• Onboarding Animation Fix: Fixed Step 2–4 screen flicker & blank flashes — every toggle now updates smoothly in-place with centered icon buttons.";
+            "• Final January Flagship Update — Apex Edition (v5.6).\n"
+            + "• Brand New Chrome × Safari Adaptive App Icon: Pure vector-rendered compass emblem on a crisp white adaptive canvas with Material You monochrome support (auto-refreshes launcher cache).\n"
+            + "• Zero-Flicker Customization Studio: Completely rebuilt in-place — zero scroll jumps, live header accent sync, non-truncated labels, and smooth Bottom (Safari) bar switching.\n"
+            + "• Chrome/Safari Daily-Driver Gestures: Native Pull-to-Refresh on webpages, horizontal tab-swipe across the address bar, 1-tap URL quick-clear button, and instant Copy/Share page strip on focus.\n"
+            + "• Hard 15 MB Off-Heap RAM Guard, 3.3L+ Shield v7 rules, Direct In-App OTA Updates, and automatic old APK installer cleanup.";
 
     /** Automatically deletes leftover OTA APK installer files right after an update finishes. */
     private void cleanupOldUpdateArtifactsAsync() {
