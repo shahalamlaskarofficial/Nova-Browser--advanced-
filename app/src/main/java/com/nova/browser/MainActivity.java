@@ -12,6 +12,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
 import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
@@ -78,9 +79,10 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.BufferedReader;
-import java.io.BufferedWriter;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.FileReader;
 import java.io.FileWriter;
 import java.io.IOException;
@@ -89,6 +91,9 @@ import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
@@ -96,11 +101,15 @@ import java.util.Arrays;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Random;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -109,16 +118,40 @@ public class MainActivity extends AppCompatActivity {
     private static final String DEV_NAME = "Shah Alam Laskar";
     private static final String DEV_EMAIL = "shahalamlaskar.official@gmail.com";
     private static final String DEV_GITHUB = "https://github.com/shahalamlaskarofficial";
-    private static final String APP_VERSION = "4.6";
-    private static final int MAX_SYNCED_DOMAINS = 175000;
+    private static final String APP_VERSION = "4.8";
+    private static final int MAX_SYNCED_DOMAINS = 195000;
+    private static final int MAX_HOST_CACHE = 2048;
+    private static final int MAX_HISTORY_ITEMS = 150;
 
-    // Vibrant Liquid Glass Theme Keys
-    private static final String THEME_SAPPHIRE = "sapphire";
-    private static final String THEME_AMOLED = "amoled";
-    private static final String THEME_CYBERPUNK = "cyberpunk";
-    private static final String THEME_SUNSET = "sunset";
-    private static final String THEME_EMERALD = "emerald";
-    private static final String THEME_FROST = "frost";
+    private static final ExecutorService BG_EXECUTOR = Executors.newFixedThreadPool(3);
+
+    private static final InputStream ABORT_STREAM = new InputStream() {
+        @Override
+        public int read() throws IOException {
+            throw new IOException("Blocked by NOVA Shield");
+        }
+
+        @Override
+        public int read(byte[] b, int off, int len) throws IOException {
+            throw new IOException("Blocked by NOVA Shield");
+        }
+    };
+
+    // Minimalist Studio Color Palette Keys
+    private static final String THEME_OBSIDIAN = "obsidian";
+    private static final String THEME_CARBON = "carbon";
+    private static final String THEME_SLATE = "slate";
+    private static final String THEME_TITANIUM = "titanium";
+    private static final String THEME_SAGE = "sage";
+    private static final String THEME_PAPER = "paper";
+
+    // Semantic Status Colors (Restrained & Professional)
+    private static final String COL_SUCCESS_DARK = "#34D399";
+    private static final String COL_SUCCESS_LIGHT = "#059669";
+    private static final String COL_WARN_DARK = "#FBBF24";
+    private static final String COL_WARN_LIGHT = "#D97706";
+    private static final String COL_DANGER_DARK = "#F87171";
+    private static final String COL_DANGER_LIGHT = "#DC2626";
 
     // Drawn Vector Icon Types
     private static final int IC_SHIELD = 1;
@@ -156,28 +189,194 @@ public class MainActivity extends AppCompatActivity {
     private static final int IC_LINK = 33;
 
     // =========================================================================
-    // CUSTOM ANTI-ALIASED 24x24 VECTOR ICON ENGINE (ZERO EMOJIS, ZERO XML ASSETS)
+    // UNIFIED MINIMALISTIC COLOR PALETTE SYSTEM
+    // =========================================================================
+    private static class StudioPalette {
+        final boolean isLight;
+        final int bgTop, bgMid, bgBot;
+        final int barTop, barBot, rim;
+        final int modalTop, modalBot, modalRim;
+        final int cardTop, cardBot, cardRim;
+        final int inputTop, inputBot, inputRim;
+        final int pillTop, pillBot, pillRim;
+        final int primaryBtnTop, primaryBtnBot, primaryBtnText;
+        final int dangerBtnTop, dangerBtnBot, dangerBtnText;
+        final int textPrimary, textSecondary, textMuted;
+        final String accentHex, accentSecondaryHex, accentOnTextHex;
+        final String homeBgCss, homeGlassCss, homeBorderCss;
+        final String statusSuccessHex, statusWarnHex, statusDangerHex;
+
+        StudioPalette(boolean isLight,
+                      String bgTop, String bgMid, String bgBot,
+                      String barTop, String barBot, String rim,
+                      String modalTop, String modalBot, String modalRim,
+                      String cardTop, String cardBot, String cardRim,
+                      String inputTop, String inputBot, String inputRim,
+                      String pillTop, String pillBot, String pillRim,
+                      String primaryBtnTop, String primaryBtnBot, String primaryBtnText,
+                      String textPrimary, String textSecondary, String textMuted,
+                      String accentHex, String accentSecondaryHex, String accentOnTextHex,
+                      String homeBgCss, String homeGlassCss, String homeBorderCss) {
+            this.isLight = isLight;
+            this.bgTop = Color.parseColor(bgTop);
+            this.bgMid = Color.parseColor(bgMid);
+            this.bgBot = Color.parseColor(bgBot);
+            this.barTop = Color.parseColor(barTop);
+            this.barBot = Color.parseColor(barBot);
+            this.rim = Color.parseColor(rim);
+            this.modalTop = Color.parseColor(modalTop);
+            this.modalBot = Color.parseColor(modalBot);
+            this.modalRim = Color.parseColor(modalRim);
+            this.cardTop = Color.parseColor(cardTop);
+            this.cardBot = Color.parseColor(cardBot);
+            this.cardRim = Color.parseColor(cardRim);
+            this.inputTop = Color.parseColor(inputTop);
+            this.inputBot = Color.parseColor(inputBot);
+            this.inputRim = Color.parseColor(inputRim);
+            this.pillTop = Color.parseColor(pillTop);
+            this.pillBot = Color.parseColor(pillBot);
+            this.pillRim = Color.parseColor(pillRim);
+            this.primaryBtnTop = Color.parseColor(primaryBtnTop);
+            this.primaryBtnBot = Color.parseColor(primaryBtnBot);
+            this.primaryBtnText = Color.parseColor(primaryBtnText);
+            this.dangerBtnTop = Color.parseColor(isLight ? "#1AEF4444" : "#26EF4444");
+            this.dangerBtnBot = Color.parseColor(isLight ? "#10EF4444" : "#14EF4444");
+            this.dangerBtnText = Color.parseColor(isLight ? COL_DANGER_LIGHT : COL_DANGER_DARK);
+            this.textPrimary = Color.parseColor(textPrimary);
+            this.textSecondary = Color.parseColor(textSecondary);
+            this.textMuted = Color.parseColor(textMuted);
+            this.accentHex = accentHex;
+            this.accentSecondaryHex = accentSecondaryHex;
+            this.accentOnTextHex = accentOnTextHex;
+            this.homeBgCss = homeBgCss;
+            this.homeGlassCss = homeGlassCss;
+            this.homeBorderCss = homeBorderCss;
+            this.statusSuccessHex = isLight ? COL_SUCCESS_LIGHT : COL_SUCCESS_DARK;
+            this.statusWarnHex = isLight ? COL_WARN_LIGHT : COL_WARN_DARK;
+            this.statusDangerHex = isLight ? COL_DANGER_LIGHT : COL_DANGER_DARK;
+        }
+    }
+
+    private StudioPalette getPalette() {
+        switch (currentTheme) {
+            case THEME_CARBON: // Pure AMOLED Matte Black & Silver
+                return new StudioPalette(
+                        false,
+                        "#000000", "#000000", "#000000",
+                        "#F20C0D10", "#F2060709", "#24FFFFFF",
+                        "#F70B0C0F", "#F7050608", "#2EFFFFFF",
+                        "#EB121419", "#EB0D0F13", "#1FFFFFFF",
+                        "#E608090C", "#E60E1015", "#26FFFFFF",
+                        "#18FFFFFF", "#0CFFFFFF", "#22FFFFFF",
+                        "#F4F4F5", "#E4E4E7", "#090A0C",
+                        "#F4F4F5", "#A1A1AA", "#71717A",
+                        "#F4F4F5", "#A1A1AA", "#090A0C",
+                        "#000000",
+                        "rgba(255,255,255,0.045)", "rgba(255,255,255,0.11)"
+                );
+            case THEME_SLATE: // Nordic Architectural Slate
+                return new StudioPalette(
+                        false,
+                        "#0E131B", "#141B26", "#0B0F16",
+                        "#EE161E2B", "#EE101620", "#2C94A3B8",
+                        "#F7131A26", "#F70D121B", "#3A94A3B8",
+                        "#E61B2433", "#E6151D29", "#2694A3B8",
+                        "#D90E141E", "#D9141C28", "#2E94A3B8",
+                        "#1E94A3B8", "#0F94A3B8", "#2894A3B8",
+                        "#E2E8F0", "#CBD5E1", "#0F172A",
+                        "#F1F5F9", "#94A3B8", "#64748B",
+                        "#93C5FD", "#CBD5E1", "#0B1120",
+                        "radial-gradient(circle at 50% 0%, #1C2636 0%, #111722 52%, #0B0F16 100%)",
+                        "rgba(148,163,184,0.08)", "rgba(148,163,184,0.18)"
+                );
+            case THEME_TITANIUM: // Warm Brushed Titanium & Espresso Charcoal
+                return new StudioPalette(
+                        false,
+                        "#121110", "#181614", "#0E0D0C",
+                        "#EE1C1A18", "#EE151312", "#2BD6D3D1",
+                        "#F7181614", "#F7100F0E", "#36D6D3D1",
+                        "#E6221F1D", "#E61B1917", "#22D6D3D1",
+                        "#D9131110", "#D91A1816", "#28D6D3D1",
+                        "#1CD6D3D1", "#0ED6D3D1", "#24D6D3D1",
+                        "#E7E5E4", "#D6D3D1", "#141210",
+                        "#F5F5F4", "#A8A29E", "#78716C",
+                        "#E7E5E4", "#A8A29E", "#141210",
+                        "radial-gradient(circle at 50% 0%, #24201D 0%, #161412 52%, #0E0D0C 100%)",
+                        "rgba(231,229,228,0.06)", "rgba(214,211,209,0.15)"
+                );
+            case THEME_SAGE: // Muted Forest Matte
+                return new StudioPalette(
+                        false,
+                        "#0B1210", "#101A17", "#080E0C",
+                        "#EE131E1B", "#EE0D1613", "#29A7F3D0",
+                        "#F7101916", "#F70A110F", "#33A7F3D0",
+                        "#E6172420", "#E6121D19", "#22A7F3D0",
+                        "#D90C1412", "#D9121C19", "#28A7F3D0",
+                        "#1AA7F3D0", "#0CA7F3D0", "#22A7F3D0",
+                        "#D1FAE5", "#A7F3D0", "#062018",
+                        "#ECFDF5", "#9CA3AF", "#6B7280",
+                        "#A7F3D0", "#6EE7B7", "#062018",
+                        "radial-gradient(circle at 50% 0%, #172B24 0%, #0E1815 52%, #080E0C 100%)",
+                        "rgba(167,243,208,0.055)", "rgba(167,243,208,0.15)"
+                );
+            case THEME_PAPER: // Minimal Studio Paper (Light)
+                return new StudioPalette(
+                        true,
+                        "#F5F6F8", "#EFF1F4", "#E9ECF0",
+                        "#F5FFFFFF", "#F5F8F9FB", "#2218181B",
+                        "#FAFFFFFF", "#FAF6F7F9", "#2818181B",
+                        "#F5FFFFFF", "#F5F4F5F7", "#1C18181B",
+                        "#F2ECEEF2", "#F2F4F5F7", "#2218181B",
+                        "#E6FFFFFF", "#CCF1F3F6", "#1F18181B",
+                        "#18181B", "#27272A", "#FFFFFF",
+                        "#111318", "#52525B", "#71717A",
+                        "#18181B", "#52525B", "#FFFFFF",
+                        "linear-gradient(180deg, #F7F8FA 0%, #EDF0F4 100%)",
+                        "rgba(255,255,255,0.82)", "rgba(24,24,27,0.10)"
+                );
+            default: // THEME_OBSIDIAN — Flagship Minimal Obsidian & Platinum
+                return new StudioPalette(
+                        false,
+                        "#0B0C0E", "#111317", "#090A0C",
+                        "#F014161B", "#F00E1014", "#26FFFFFF",
+                        "#F7121419", "#F70B0D11", "#30FFFFFF",
+                        "#E8191C22", "#E813161B", "#20FFFFFF",
+                        "#E00D0F13", "#E013161C", "#26FFFFFF",
+                        "#1AFFFFFF", "#0DFFFFFF", "#22FFFFFF",
+                        "#F4F4F5", "#E4E4E7", "#090A0C",
+                        "#F4F4F5", "#A1A1AA", "#71717A",
+                        "#E4E4E7", "#9CA3AF", "#090A0C",
+                        "radial-gradient(circle at 50% 0%, #1C1F26 0%, #101216 52%, #090A0C 100%)",
+                        "rgba(255,255,255,0.055)", "rgba(255,255,255,0.12)"
+                );
+        }
+    }
+
+    // =========================================================================
+    // ZERO-ALLOCATION PRE-COMPILED VECTOR ICON ENGINE
     // =========================================================================
     private static class VectorIconDrawable extends Drawable {
         private final int type;
-        private final int color;
         private final int sizePx;
         private final int badgeCount;
+        private final String badgeText;
         private final Paint strokePaint;
         private final Paint fillPaint;
         private final Paint badgePaint;
         private final Paint badgeTextPaint;
+        private final Path mainPath = new Path();
+        private final Path fillPath = new Path();
 
         VectorIconDrawable(int type, int color, int sizePx, int badgeCount) {
             this.type = type;
-            this.color = color;
             this.sizePx = sizePx;
             this.badgeCount = badgeCount;
+            this.badgeText = badgeCount > 9 ? "9+" : String.valueOf(badgeCount);
 
             strokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
             strokePaint.setColor(color);
             strokePaint.setStyle(Paint.Style.STROKE);
-            strokePaint.setStrokeWidth(2.0f);
+            strokePaint.setStrokeWidth(1.9f);
             strokePaint.setStrokeCap(Paint.Cap.ROUND);
             strokePaint.setStrokeJoin(Paint.Join.ROUND);
 
@@ -185,15 +384,295 @@ public class MainActivity extends AppCompatActivity {
             fillPaint.setColor(color);
             fillPaint.setStyle(Paint.Style.FILL);
 
-            badgePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-            badgePaint.setColor(Color.parseColor("#00E676"));
-            badgePaint.setStyle(Paint.Style.FILL);
+            if (type == IC_DOWNLOAD && badgeCount > 0) {
+                badgePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+                badgePaint.setColor(Color.parseColor("#34D399"));
+                badgePaint.setStyle(Paint.Style.FILL);
 
-            badgeTextPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-            badgeTextPaint.setColor(Color.parseColor("#041E12"));
-            badgeTextPaint.setTextSize(8.2f);
-            badgeTextPaint.setTypeface(Typeface.DEFAULT_BOLD);
-            badgeTextPaint.setTextAlign(Paint.Align.CENTER);
+                badgeTextPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+                badgeTextPaint.setColor(Color.parseColor("#052014"));
+                badgeTextPaint.setTextSize(8.2f);
+                badgeTextPaint.setTypeface(Typeface.DEFAULT_BOLD);
+                badgeTextPaint.setTextAlign(Paint.Align.CENTER);
+            } else {
+                badgePaint = null;
+                badgeTextPaint = null;
+            }
+
+            buildGeometry();
+        }
+
+        private void line(float x1, float y1, float x2, float y2) {
+            mainPath.moveTo(x1, y1);
+            mainPath.lineTo(x2, y2);
+        }
+
+        private void buildGeometry() {
+            switch (type) {
+                case IC_SHIELD:
+                case IC_SHIELD_OFF:
+                case IC_SHIELD_WARN:
+                    mainPath.moveTo(12f, 2.5f);
+                    mainPath.lineTo(20f, 5.8f);
+                    mainPath.lineTo(20f, 11.5f);
+                    mainPath.cubicTo(20f, 16.6f, 16.5f, 20.2f, 12f, 21.8f);
+                    mainPath.cubicTo(7.5f, 20.2f, 4f, 16.6f, 4f, 11.5f);
+                    mainPath.lineTo(4f, 5.8f);
+                    mainPath.close();
+                    if (type == IC_SHIELD) {
+                        mainPath.moveTo(8.5f, 12.2f);
+                        mainPath.lineTo(11f, 14.7f);
+                        mainPath.lineTo(15.8f, 9.6f);
+                    } else if (type == IC_SHIELD_OFF) {
+                        line(7f, 7f, 17f, 17f);
+                    } else {
+                        line(12f, 8.2f, 12f, 13f);
+                        fillPath.addCircle(12f, 16.2f, 1.1f, Path.Direction.CW);
+                    }
+                    break;
+
+                case IC_BACK:
+                    mainPath.moveTo(15.5f, 5.5f);
+                    mainPath.lineTo(9f, 12f);
+                    mainPath.lineTo(15.5f, 18.5f);
+                    break;
+
+                case IC_FORWARD:
+                    mainPath.moveTo(8.5f, 5.5f);
+                    mainPath.lineTo(15f, 12f);
+                    mainPath.lineTo(8.5f, 18.5f);
+                    break;
+
+                case IC_RELOAD:
+                    mainPath.addArc(new RectF(4.5f, 4.5f, 19.5f, 19.5f), -45f, 295f);
+                    mainPath.moveTo(15.2f, 4.2f);
+                    mainPath.lineTo(19.5f, 4.8f);
+                    mainPath.lineTo(18.6f, 9.1f);
+                    break;
+
+                case IC_HOME:
+                    mainPath.moveTo(3.5f, 11f);
+                    mainPath.lineTo(12f, 3.8f);
+                    mainPath.lineTo(20.5f, 11f);
+                    mainPath.moveTo(6f, 9.5f);
+                    mainPath.lineTo(6f, 19.8f);
+                    mainPath.lineTo(18f, 19.8f);
+                    mainPath.lineTo(18f, 9.5f);
+                    mainPath.moveTo(10.2f, 19.8f);
+                    mainPath.lineTo(10.2f, 14.5f);
+                    mainPath.lineTo(13.8f, 14.5f);
+                    mainPath.lineTo(13.8f, 19.8f);
+                    break;
+
+                case IC_STAR:
+                    mainPath.moveTo(12f, 3.2f);
+                    mainPath.lineTo(14.7f, 8.7f);
+                    mainPath.lineTo(20.8f, 9.6f);
+                    mainPath.lineTo(16.4f, 13.8f);
+                    mainPath.lineTo(17.4f, 19.9f);
+                    mainPath.lineTo(12f, 17f);
+                    mainPath.lineTo(6.6f, 19.9f);
+                    mainPath.lineTo(7.6f, 13.8f);
+                    mainPath.lineTo(3.2f, 9.6f);
+                    mainPath.lineTo(9.3f, 8.7f);
+                    mainPath.close();
+                    break;
+
+                case IC_DOWNLOAD:
+                    line(12f, 4f, 12f, 15.2f);
+                    mainPath.moveTo(7.5f, 11.2f);
+                    mainPath.lineTo(12f, 15.8f);
+                    mainPath.lineTo(16.5f, 11.2f);
+                    mainPath.moveTo(4.5f, 16.5f);
+                    mainPath.lineTo(4.5f, 19.8f);
+                    mainPath.lineTo(19.5f, 19.8f);
+                    mainPath.lineTo(19.5f, 16.5f);
+                    break;
+
+                case IC_MENU:
+                    fillPath.addCircle(12f, 5.5f, 1.6f, Path.Direction.CW);
+                    fillPath.addCircle(12f, 12f, 1.6f, Path.Direction.CW);
+                    fillPath.addCircle(12f, 18.5f, 1.6f, Path.Direction.CW);
+                    break;
+
+                case IC_CLOSE:
+                    line(6f, 6f, 18f, 18f);
+                    line(18f, 6f, 6f, 18f);
+                    break;
+
+                case IC_MAIL:
+                    mainPath.addRoundRect(new RectF(3.5f, 5.5f, 20.5f, 18.5f), 2.2f, 2.2f, Path.Direction.CW);
+                    mainPath.moveTo(4.2f, 6.8f);
+                    mainPath.lineTo(12f, 12.8f);
+                    mainPath.lineTo(19.8f, 6.8f);
+                    break;
+
+                case IC_UNLOCK:
+                    mainPath.addRoundRect(new RectF(5f, 10.5f, 19f, 20.5f), 2.2f, 2.2f, Path.Direction.CW);
+                    mainPath.addArc(new RectF(8f, 3.5f, 16f, 12.5f), 180f, 145f);
+                    line(8f, 8f, 8f, 10.5f);
+                    fillPath.addCircle(12f, 15.5f, 1.4f, Path.Direction.CW);
+                    break;
+
+                case IC_PALETTE:
+                    mainPath.addCircle(12f, 12f, 8.5f, Path.Direction.CW);
+                    fillPath.addCircle(9.2f, 9.2f, 1.4f, Path.Direction.CW);
+                    fillPath.addCircle(14.8f, 9.2f, 1.4f, Path.Direction.CW);
+                    fillPath.addCircle(8.5f, 14f, 1.4f, Path.Direction.CW);
+                    fillPath.addCircle(15.2f, 14.5f, 1.6f, Path.Direction.CW);
+                    break;
+
+                case IC_BOLT:
+                    mainPath.moveTo(13.5f, 2.8f);
+                    mainPath.lineTo(5.5f, 13.2f);
+                    mainPath.lineTo(11.6f, 13.2f);
+                    mainPath.lineTo(10.5f, 21.2f);
+                    mainPath.lineTo(18.5f, 10.8f);
+                    mainPath.lineTo(12.4f, 10.8f);
+                    mainPath.close();
+                    break;
+
+                case IC_SEARCH:
+                    mainPath.addCircle(10.5f, 10.5f, 6.2f, Path.Direction.CW);
+                    line(15.2f, 15.2f, 20f, 20f);
+                    break;
+
+                case IC_BOOK:
+                    mainPath.moveTo(4f, 5.5f);
+                    mainPath.lineTo(10.5f, 5.5f);
+                    mainPath.quadTo(12f, 5.5f, 12f, 7.5f);
+                    mainPath.lineTo(12f, 19.5f);
+                    mainPath.quadTo(12f, 18f, 10f, 18f);
+                    mainPath.lineTo(4f, 18f);
+                    mainPath.close();
+                    mainPath.moveTo(20f, 5.5f);
+                    mainPath.lineTo(13.5f, 5.5f);
+                    mainPath.quadTo(12f, 5.5f, 12f, 7.5f);
+                    mainPath.lineTo(12f, 19.5f);
+                    mainPath.quadTo(12f, 18f, 14f, 18f);
+                    mainPath.lineTo(20f, 18f);
+                    mainPath.close();
+                    break;
+
+                case IC_DESKTOP:
+                    mainPath.addRoundRect(new RectF(3.5f, 4.5f, 20.5f, 16f), 2f, 2f, Path.Direction.CW);
+                    line(12f, 16f, 12f, 19.5f);
+                    line(8f, 19.5f, 16f, 19.5f);
+                    break;
+
+                case IC_PRIVATE:
+                    line(3.5f, 11.2f, 20.5f, 11.2f);
+                    mainPath.moveTo(6.5f, 11.2f);
+                    mainPath.lineTo(8.5f, 5.5f);
+                    mainPath.lineTo(15.5f, 5.5f);
+                    mainPath.lineTo(17.5f, 11.2f);
+                    mainPath.addCircle(8.5f, 16.2f, 2.5f, Path.Direction.CW);
+                    mainPath.addCircle(15.5f, 16.2f, 2.5f, Path.Direction.CW);
+                    line(11f, 16.2f, 13f, 16.2f);
+                    break;
+
+                case IC_SETTINGS:
+                    line(4f, 7f, 20f, 7f);
+                    line(4f, 12f, 20f, 12f);
+                    line(4f, 17f, 20f, 17f);
+                    fillPath.addCircle(9f, 7f, 2.1f, Path.Direction.CW);
+                    fillPath.addCircle(15.5f, 12f, 2.1f, Path.Direction.CW);
+                    fillPath.addCircle(10.5f, 17f, 2.1f, Path.Direction.CW);
+                    break;
+
+                case IC_HISTORY:
+                    mainPath.addCircle(12f, 12f, 8.2f, Path.Direction.CW);
+                    line(12f, 7.5f, 12f, 12f);
+                    line(12f, 12f, 15.5f, 14f);
+                    break;
+
+                case IC_SHARE:
+                    mainPath.addCircle(17.5f, 5.5f, 2.3f, Path.Direction.CW);
+                    mainPath.addCircle(6.5f, 12f, 2.3f, Path.Direction.CW);
+                    mainPath.addCircle(17.5f, 18.5f, 2.3f, Path.Direction.CW);
+                    line(8.6f, 10.8f, 15.4f, 6.7f);
+                    line(8.6f, 13.2f, 15.4f, 17.3f);
+                    break;
+
+                case IC_TRASH:
+                    line(4.5f, 6.5f, 19.5f, 6.5f);
+                    line(9.5f, 4f, 14.5f, 4f);
+                    mainPath.moveTo(6.5f, 6.5f);
+                    mainPath.lineTo(7.5f, 19.8f);
+                    mainPath.lineTo(16.5f, 19.8f);
+                    mainPath.lineTo(17.5f, 6.5f);
+                    line(10.2f, 10f, 10.2f, 16.5f);
+                    line(13.8f, 10f, 13.8f, 16.5f);
+                    break;
+
+                case IC_USER:
+                    mainPath.addCircle(12f, 8f, 3.6f, Path.Direction.CW);
+                    mainPath.addArc(new RectF(5f, 13.8f, 19f, 23f), 180f, 180f);
+                    break;
+
+                case IC_COPY:
+                    mainPath.addRoundRect(new RectF(9f, 9f, 19.5f, 20f), 2f, 2f, Path.Direction.CW);
+                    mainPath.moveTo(15f, 9f);
+                    mainPath.lineTo(15f, 5.5f);
+                    mainPath.lineTo(5.5f, 5.5f);
+                    mainPath.lineTo(5.5f, 16f);
+                    mainPath.lineTo(9f, 16f);
+                    break;
+
+                case IC_PAUSE:
+                    line(9f, 6f, 9f, 18f);
+                    line(15f, 6f, 15f, 18f);
+                    break;
+
+                case IC_PLAY:
+                    mainPath.moveTo(8f, 5.5f);
+                    mainPath.lineTo(18.5f, 12f);
+                    mainPath.lineTo(8f, 18.5f);
+                    mainPath.close();
+                    break;
+
+                case IC_FOLDER:
+                    mainPath.moveTo(3.5f, 6.5f);
+                    mainPath.lineTo(9.5f, 6.5f);
+                    mainPath.lineTo(11.5f, 8.8f);
+                    mainPath.lineTo(20.5f, 8.8f);
+                    mainPath.lineTo(20.5f, 18.8f);
+                    mainPath.lineTo(3.5f, 18.8f);
+                    mainPath.close();
+                    break;
+
+                case IC_IMAGE:
+                    mainPath.addRoundRect(new RectF(3.8f, 4.8f, 20.2f, 19.2f), 2.2f, 2.2f, Path.Direction.CW);
+                    fillPath.addCircle(9f, 9.5f, 1.5f, Path.Direction.CW);
+                    mainPath.moveTo(4.5f, 17f);
+                    mainPath.lineTo(10f, 12.2f);
+                    mainPath.lineTo(13.5f, 15.2f);
+                    mainPath.lineTo(16.2f, 12.6f);
+                    mainPath.lineTo(19.6f, 17f);
+                    break;
+
+                case IC_GLOBE:
+                    mainPath.addCircle(12f, 12f, 8.5f, Path.Direction.CW);
+                    mainPath.addOval(new RectF(8f, 3.5f, 16f, 20.5f), Path.Direction.CW);
+                    line(3.8f, 12f, 20.2f, 12f);
+                    break;
+
+                case IC_PLUS:
+                    line(12f, 5f, 12f, 19f);
+                    line(5f, 12f, 19f, 12f);
+                    break;
+
+                case IC_CHECK:
+                    mainPath.moveTo(5f, 12.5f);
+                    mainPath.lineTo(10f, 17.2f);
+                    mainPath.lineTo(19.2f, 7.2f);
+                    break;
+
+                case IC_LINK:
+                    mainPath.addRoundRect(new RectF(3.5f, 8.5f, 13.5f, 15.5f), 3.5f, 3.5f, Path.Direction.CW);
+                    mainPath.addRoundRect(new RectF(10.5f, 8.5f, 20.5f, 15.5f), 3.5f, 3.5f, Path.Direction.CW);
+                    break;
+            }
         }
 
         @Override
@@ -204,301 +683,11 @@ public class MainActivity extends AppCompatActivity {
             canvas.save();
             canvas.translate(b.left, b.top);
             canvas.scale(w / 24f, h / 24f);
-
-            Path p = new Path();
-            switch (type) {
-                case IC_SHIELD:
-                case IC_SHIELD_OFF:
-                case IC_SHIELD_WARN:
-                    p.moveTo(12f, 2.5f);
-                    p.lineTo(20f, 5.8f);
-                    p.lineTo(20f, 11.5f);
-                    p.cubicTo(20f, 16.6f, 16.5f, 20.2f, 12f, 21.8f);
-                    p.cubicTo(7.5f, 20.2f, 4f, 16.6f, 4f, 11.5f);
-                    p.lineTo(4f, 5.8f);
-                    p.close();
-                    canvas.drawPath(p, strokePaint);
-                    if (type == IC_SHIELD) {
-                        Path chk = new Path();
-                        chk.moveTo(8.5f, 12.2f);
-                        chk.lineTo(11f, 14.7f);
-                        chk.lineTo(15.8f, 9.6f);
-                        canvas.drawPath(chk, strokePaint);
-                    } else if (type == IC_SHIELD_OFF) {
-                        canvas.drawLine(7f, 7f, 17f, 17f, strokePaint);
-                    } else {
-                        canvas.drawLine(12f, 8.2f, 12f, 13f, strokePaint);
-                        canvas.drawCircle(12f, 16.2f, 1.1f, fillPaint);
-                    }
-                    break;
-
-                case IC_BACK:
-                    p.moveTo(15.5f, 5.5f);
-                    p.lineTo(9f, 12f);
-                    p.lineTo(15.5f, 18.5f);
-                    canvas.drawPath(p, strokePaint);
-                    break;
-
-                case IC_FORWARD:
-                    p.moveTo(8.5f, 5.5f);
-                    p.lineTo(15f, 12f);
-                    p.lineTo(8.5f, 18.5f);
-                    canvas.drawPath(p, strokePaint);
-                    break;
-
-                case IC_RELOAD:
-                    canvas.drawArc(new RectF(4.5f, 4.5f, 19.5f, 19.5f), -45f, 295f, false, strokePaint);
-                    p.moveTo(15.2f, 4.2f);
-                    p.lineTo(19.5f, 4.8f);
-                    p.lineTo(18.6f, 9.1f);
-                    canvas.drawPath(p, strokePaint);
-                    break;
-
-                case IC_HOME:
-                    p.moveTo(3.5f, 11f);
-                    p.lineTo(12f, 3.8f);
-                    p.lineTo(20.5f, 11f);
-                    canvas.drawPath(p, strokePaint);
-                    Path body = new Path();
-                    body.moveTo(6f, 9.5f);
-                    body.lineTo(6f, 19.8f);
-                    body.lineTo(18f, 19.8f);
-                    body.lineTo(18f, 9.5f);
-                    canvas.drawPath(body, strokePaint);
-                    canvas.drawLine(10.2f, 19.8f, 10.2f, 14.5f, strokePaint);
-                    canvas.drawLine(10.2f, 14.5f, 13.8f, 14.5f, strokePaint);
-                    canvas.drawLine(13.8f, 14.5f, 13.8f, 19.8f, strokePaint);
-                    break;
-
-                case IC_STAR:
-                    p.moveTo(12f, 3.2f);
-                    p.lineTo(14.7f, 8.7f);
-                    p.lineTo(20.8f, 9.6f);
-                    p.lineTo(16.4f, 13.8f);
-                    p.lineTo(17.4f, 19.9f);
-                    p.lineTo(12f, 17f);
-                    p.lineTo(6.6f, 19.9f);
-                    p.lineTo(7.6f, 13.8f);
-                    p.lineTo(3.2f, 9.6f);
-                    p.lineTo(9.3f, 8.7f);
-                    p.close();
-                    canvas.drawPath(p, strokePaint);
-                    break;
-
-                case IC_DOWNLOAD:
-                    canvas.drawLine(12f, 4f, 12f, 15.2f, strokePaint);
-                    p.moveTo(7.5f, 11.2f);
-                    p.lineTo(12f, 15.8f);
-                    p.lineTo(16.5f, 11.2f);
-                    canvas.drawPath(p, strokePaint);
-                    Path tray = new Path();
-                    tray.moveTo(4.5f, 16.5f);
-                    tray.lineTo(4.5f, 19.8f);
-                    tray.lineTo(19.5f, 19.8f);
-                    tray.lineTo(19.5f, 16.5f);
-                    canvas.drawPath(tray, strokePaint);
-                    if (badgeCount > 0) {
-                        canvas.drawCircle(18.5f, 6.0f, 5.2f, badgePaint);
-                        String txt = badgeCount > 9 ? "9+" : String.valueOf(badgeCount);
-                        canvas.drawText(txt, 18.5f, 8.8f, badgeTextPaint);
-                    }
-                    break;
-
-                case IC_MENU:
-                    canvas.drawCircle(12f, 5.5f, 1.7f, fillPaint);
-                    canvas.drawCircle(12f, 12f, 1.7f, fillPaint);
-                    canvas.drawCircle(12f, 18.5f, 1.7f, fillPaint);
-                    break;
-
-                case IC_CLOSE:
-                    canvas.drawLine(6f, 6f, 18f, 18f, strokePaint);
-                    canvas.drawLine(18f, 6f, 6f, 18f, strokePaint);
-                    break;
-
-                case IC_MAIL:
-                    canvas.drawRoundRect(new RectF(3.5f, 5.5f, 20.5f, 18.5f), 2.2f, 2.2f, strokePaint);
-                    p.moveTo(4.2f, 6.8f);
-                    p.lineTo(12f, 12.8f);
-                    p.lineTo(19.8f, 6.8f);
-                    canvas.drawPath(p, strokePaint);
-                    break;
-
-                case IC_UNLOCK:
-                    canvas.drawRoundRect(new RectF(5f, 10.5f, 19f, 20.5f), 2.2f, 2.2f, strokePaint);
-                    canvas.drawArc(new RectF(8f, 3.5f, 16f, 12.5f), 180f, 145f, false, strokePaint);
-                    canvas.drawLine(8f, 8f, 8f, 10.5f, strokePaint);
-                    canvas.drawCircle(12f, 15.5f, 1.4f, fillPaint);
-                    break;
-
-                case IC_PALETTE:
-                    canvas.drawCircle(12f, 12f, 8.5f, strokePaint);
-                    canvas.drawCircle(9.2f, 9.2f, 1.4f, fillPaint);
-                    canvas.drawCircle(14.8f, 9.2f, 1.4f, fillPaint);
-                    canvas.drawCircle(8.5f, 14f, 1.4f, fillPaint);
-                    canvas.drawCircle(15.2f, 14.5f, 1.6f, fillPaint);
-                    break;
-
-                case IC_BOLT:
-                    p.moveTo(13.5f, 2.8f);
-                    p.lineTo(5.5f, 13.2f);
-                    p.lineTo(11.6f, 13.2f);
-                    p.lineTo(10.5f, 21.2f);
-                    p.lineTo(18.5f, 10.8f);
-                    p.lineTo(12.4f, 10.8f);
-                    p.close();
-                    canvas.drawPath(p, strokePaint);
-                    break;
-
-                case IC_SEARCH:
-                    canvas.drawCircle(10.5f, 10.5f, 6.2f, strokePaint);
-                    canvas.drawLine(15.2f, 15.2f, 20f, 20f, strokePaint);
-                    break;
-
-                case IC_BOOK:
-                    p.moveTo(4f, 5.5f);
-                    p.lineTo(10.5f, 5.5f);
-                    p.quadTo(12f, 5.5f, 12f, 7.5f);
-                    p.lineTo(12f, 19.5f);
-                    p.quadTo(12f, 18f, 10f, 18f);
-                    p.lineTo(4f, 18f);
-                    p.close();
-                    canvas.drawPath(p, strokePaint);
-                    Path p2 = new Path();
-                    p2.moveTo(20f, 5.5f);
-                    p2.lineTo(13.5f, 5.5f);
-                    p2.quadTo(12f, 5.5f, 12f, 7.5f);
-                    p2.lineTo(12f, 19.5f);
-                    p2.quadTo(12f, 18f, 14f, 18f);
-                    p2.lineTo(20f, 18f);
-                    p2.close();
-                    canvas.drawPath(p2, strokePaint);
-                    break;
-
-                case IC_DESKTOP:
-                    canvas.drawRoundRect(new RectF(3.5f, 4.5f, 20.5f, 16f), 2f, 2f, strokePaint);
-                    canvas.drawLine(12f, 16f, 12f, 19.5f, strokePaint);
-                    canvas.drawLine(8f, 19.5f, 16f, 19.5f, strokePaint);
-                    break;
-
-                case IC_PRIVATE:
-                    canvas.drawLine(3.5f, 11.2f, 20.5f, 11.2f, strokePaint);
-                    p.moveTo(6.5f, 11.2f);
-                    p.lineTo(8.5f, 5.5f);
-                    p.lineTo(15.5f, 5.5f);
-                    p.lineTo(17.5f, 11.2f);
-                    canvas.drawPath(p, strokePaint);
-                    canvas.drawCircle(8.5f, 16.2f, 2.5f, strokePaint);
-                    canvas.drawCircle(15.5f, 16.2f, 2.5f, strokePaint);
-                    canvas.drawLine(11f, 16.2f, 13f, 16.2f, strokePaint);
-                    break;
-
-                case IC_SETTINGS:
-                    canvas.drawLine(4f, 7f, 20f, 7f, strokePaint);
-                    canvas.drawLine(4f, 12f, 20f, 12f, strokePaint);
-                    canvas.drawLine(4f, 17f, 20f, 17f, strokePaint);
-                    canvas.drawCircle(9f, 7f, 2.1f, fillPaint);
-                    canvas.drawCircle(15.5f, 12f, 2.1f, fillPaint);
-                    canvas.drawCircle(10.5f, 17f, 2.1f, fillPaint);
-                    break;
-
-                case IC_HISTORY:
-                    canvas.drawCircle(12f, 12f, 8.2f, strokePaint);
-                    canvas.drawLine(12f, 7.5f, 12f, 12f, strokePaint);
-                    canvas.drawLine(12f, 12f, 15.5f, 14f, strokePaint);
-                    break;
-
-                case IC_SHARE:
-                    canvas.drawCircle(17.5f, 5.5f, 2.3f, strokePaint);
-                    canvas.drawCircle(6.5f, 12f, 2.3f, strokePaint);
-                    canvas.drawCircle(17.5f, 18.5f, 2.3f, strokePaint);
-                    canvas.drawLine(8.6f, 10.8f, 15.4f, 6.7f, strokePaint);
-                    canvas.drawLine(8.6f, 13.2f, 15.4f, 17.3f, strokePaint);
-                    break;
-
-                case IC_TRASH:
-                    canvas.drawLine(4.5f, 6.5f, 19.5f, 6.5f, strokePaint);
-                    canvas.drawLine(9.5f, 4f, 14.5f, 4f, strokePaint);
-                    p.moveTo(6.5f, 6.5f);
-                    p.lineTo(7.5f, 19.8f);
-                    p.lineTo(16.5f, 19.8f);
-                    p.lineTo(17.5f, 6.5f);
-                    canvas.drawPath(p, strokePaint);
-                    canvas.drawLine(10.2f, 10f, 10.2f, 16.5f, strokePaint);
-                    canvas.drawLine(13.8f, 10f, 13.8f, 16.5f, strokePaint);
-                    break;
-
-                case IC_USER:
-                    canvas.drawCircle(12f, 8f, 3.6f, strokePaint);
-                    canvas.drawArc(new RectF(5f, 13.8f, 19f, 23f), 180f, 180f, false, strokePaint);
-                    break;
-
-                case IC_COPY:
-                    canvas.drawRoundRect(new RectF(9f, 9f, 19.5f, 20f), 2f, 2f, strokePaint);
-                    p.moveTo(15f, 9f);
-                    p.lineTo(15f, 5.5f);
-                    p.lineTo(5.5f, 5.5f);
-                    p.lineTo(5.5f, 16f);
-                    p.lineTo(9f, 16f);
-                    canvas.drawPath(p, strokePaint);
-                    break;
-
-                case IC_PAUSE:
-                    canvas.drawLine(9f, 6f, 9f, 18f, strokePaint);
-                    canvas.drawLine(15f, 6f, 15f, 18f, strokePaint);
-                    break;
-
-                case IC_PLAY:
-                    p.moveTo(8f, 5.5f);
-                    p.lineTo(18.5f, 12f);
-                    p.lineTo(8f, 18.5f);
-                    p.close();
-                    canvas.drawPath(p, strokePaint);
-                    break;
-
-                case IC_FOLDER:
-                    p.moveTo(3.5f, 6.5f);
-                    p.lineTo(9.5f, 6.5f);
-                    p.lineTo(11.5f, 8.8f);
-                    p.lineTo(20.5f, 8.8f);
-                    p.lineTo(20.5f, 18.8f);
-                    p.lineTo(3.5f, 18.8f);
-                    p.close();
-                    canvas.drawPath(p, strokePaint);
-                    break;
-
-                case IC_IMAGE:
-                    canvas.drawRoundRect(new RectF(3.8f, 4.8f, 20.2f, 19.2f), 2.2f, 2.2f, strokePaint);
-                    canvas.drawCircle(9f, 9.5f, 1.5f, fillPaint);
-                    p.moveTo(4.5f, 17f);
-                    p.lineTo(10f, 12.2f);
-                    p.lineTo(13.5f, 15.2f);
-                    p.lineTo(16.2f, 12.6f);
-                    p.lineTo(19.6f, 17f);
-                    canvas.drawPath(p, strokePaint);
-                    break;
-
-                case IC_GLOBE:
-                    canvas.drawCircle(12f, 12f, 8.5f, strokePaint);
-                    canvas.drawOval(new RectF(8f, 3.5f, 16f, 20.5f), strokePaint);
-                    canvas.drawLine(3.8f, 12f, 20.2f, 12f, strokePaint);
-                    break;
-
-                case IC_PLUS:
-                    canvas.drawLine(12f, 5f, 12f, 19f, strokePaint);
-                    canvas.drawLine(5f, 12f, 19f, 12f, strokePaint);
-                    break;
-
-                case IC_CHECK:
-                    p.moveTo(5f, 12.5f);
-                    p.lineTo(10f, 17.2f);
-                    p.lineTo(19.2f, 7.2f);
-                    canvas.drawPath(p, strokePaint);
-                    break;
-
-                case IC_LINK:
-                    canvas.drawRoundRect(new RectF(3.5f, 8.5f, 13.5f, 15.5f), 3.5f, 3.5f, strokePaint);
-                    canvas.drawRoundRect(new RectF(10.5f, 8.5f, 20.5f, 15.5f), 3.5f, 3.5f, strokePaint);
-                    break;
+            if (!mainPath.isEmpty()) canvas.drawPath(mainPath, strokePaint);
+            if (!fillPath.isEmpty()) canvas.drawPath(fillPath, fillPaint);
+            if (badgePaint != null) {
+                canvas.drawCircle(18.5f, 6.0f, 5.2f, badgePaint);
+                canvas.drawText(badgeText, 18.5f, 8.8f, badgeTextPaint);
             }
             canvas.restore();
         }
@@ -510,12 +699,19 @@ public class MainActivity extends AppCompatActivity {
         @Override public int getIntrinsicHeight() { return sizePx; }
     }
 
+    private final Map<Long, Drawable> iconCache = new HashMap<>(64);
+
     private Drawable icon(int type, int color, int sizeDp) {
-        return new VectorIconDrawable(type, color, dp(sizeDp), 0);
+        return iconWithBadge(type, color, sizeDp, 0);
     }
 
     private Drawable iconWithBadge(int type, int color, int sizeDp, int badge) {
-        return new VectorIconDrawable(type, color, dp(sizeDp), badge);
+        long key = (((long) type) << 48) ^ (((long) sizeDp) << 40) ^ (((long) badge) << 32) ^ (color & 0xffffffffL);
+        Drawable cached = iconCache.get(key);
+        if (cached != null) return cached;
+        Drawable d = new VectorIconDrawable(type, color, dp(sizeDp), badge);
+        if (iconCache.size() < 96) iconCache.put(key, d);
+        return d;
     }
 
     private static class QueueCardRefs {
@@ -613,7 +809,7 @@ public class MainActivity extends AppCompatActivity {
     private ProgressBar progressBar;
     private ImageButton btnShield, btnMenu, btnFindClose;
     private ImageButton btnBack, btnForward, btnReload, btnHome, btnBookmarks, btnDownloads;
-    private Button btnTabs;
+    private Button btnTabs, btnFindNext;
     private LinearLayout rootLayout, topBar, bottomBar, layoutFind;
 
     private final List<WebView> tabs = new ArrayList<>();
@@ -621,6 +817,7 @@ public class MainActivity extends AppCompatActivity {
     private int currentTabIndex = 0;
 
     private SharedPreferences prefs;
+    private float density = 1f;
     private boolean isDesktopMode = false;
     private boolean isIncognito = false;
     private boolean isAdBlockEnabled = true;
@@ -630,24 +827,41 @@ public class MainActivity extends AppCompatActivity {
     private boolean isBatterySaver = true;
     private boolean isFullScreen = false;
     private boolean isNoJsBypassActive = false;
-    private String currentTheme = THEME_SAPPHIRE;
+    private boolean isOnHomePage = true;
+    private String currentTheme = THEME_OBSIDIAN;
     private int currentBarHeightDp = 54;
     private int textZoomPercent = 100;
     private String defaultUserAgent;
+    private ValueAnimator barAnimator;
 
     private String searchEngineName = "Google";
     private String searchEngineUrl = "https://www.google.com/search?q=";
 
-    private int adsBlockedCount = 0;
-    private int trackersBlockedCount = 0;
-    private int sessionBlockedCount = 0;
-    private int pageBlockedCount = 0;
+    private volatile int adsBlockedCount = 0;
+    private volatile int trackersBlockedCount = 0;
+    private volatile int sessionBlockedCount = 0;
+    private volatile int pageBlockedCount = 0;
+    private volatile boolean isSyncingFilters = false;
     private Set<String> allowlistDomains = new HashSet<>();
 
+    // Binary-Cached 64-bit Hash Engine + Lock-Free Host Verdict Cache
     private volatile long[] adHostHashes = new long[0];
     private volatile long[] trackerHostHashes = new long[0];
+    private final ConcurrentHashMap<String, Integer> hostVerdictCache = new ConcurrentHashMap<>(512);
+    private volatile String cachedWallpaperB64 = null;
+    private volatile boolean wallpaperLoaded = false;
+
+    // Active Shield Modal Live-Update Hooks
+    private TextView activeShieldStatusTv = null;
+    private Button activeShieldSyncBtn = null;
+
+    private final Object historyLock = new Object();
+    private final SimpleDateFormat historyDateFormat = new SimpleDateFormat("MM/dd HH:mm", Locale.US);
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
     private ActivityResultLauncher<String> wallpaperPickerLauncher;
+
+    private static String cachedShieldJsAgg;
+    private static String cachedShieldJsNorm;
 
     private static final Set<String> SAFE_MAIN_DOMAINS = new HashSet<>(Arrays.asList(
         "nova.browser", "google.com", "www.google.com", "youtube.com", "m.youtube.com",
@@ -744,17 +958,22 @@ public class MainActivity extends AppCompatActivity {
         "spotify.com/melody/v1/ad", "adeventtracker.spotify"
     };
 
+    // High-Coverage Blocklists (150k-195k unique domains combined)
     private static final String[] FILTER_LIST_URLS = {
         "https://pgl.yoyo.org/adservers/serverlist.php?hostformat=nohtml&showintro=0&mimetype=plaintext",
         "https://adaway.org/hosts.txt",
         "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/domains/light.txt",
-        "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts"
+        "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts",
+        "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/domains/pro.mini.txt"
     };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        getWindow().setBackgroundDrawable(new ColorDrawable(Color.parseColor("#0B0C0E")));
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
+
+        density = getResources().getDisplayMetrics().density;
 
         prefs = getSharedPreferences("NovaBrowserPrefs", MODE_PRIVATE);
         adsBlockedCount = prefs.getInt("ads_blocked", 0);
@@ -764,14 +983,8 @@ public class MainActivity extends AppCompatActivity {
         isAdBlockEnabled = prefs.getBoolean("adblock_enabled", true);
         isAggressiveInterstitialBlock = prefs.getBoolean("aggressive_interstitial", true);
         isBatterySaver = prefs.getBoolean("battery_saver", true);
-        currentTheme = prefs.getString("nova_theme", THEME_SAPPHIRE);
+        currentTheme = prefs.getString("nova_theme_v48", THEME_OBSIDIAN);
         allowlistDomains = new HashSet<>(prefs.getStringSet("allowlist", new HashSet<>()));
-
-        if (Build.VERSION.SDK_INT >= 33) {
-            if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-                requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 101);
-            }
-        }
 
         wallpaperPickerLauncher = registerForActivityResult(
                 new ActivityResultContracts.GetContent(),
@@ -780,7 +993,6 @@ public class MainActivity extends AppCompatActivity {
                 });
 
         initCoreHashes();
-        loadCachedAndSyncFilterLists(false);
 
         rootLayout = findViewById(R.id.rootLayout);
         topBar = findViewById(R.id.topBar);
@@ -800,11 +1012,22 @@ public class MainActivity extends AppCompatActivity {
         btnHome = findViewById(R.id.btnHome);
         btnBookmarks = findViewById(R.id.btnBookmarks);
         btnDownloads = findViewById(R.id.btnDownloads);
-        Button btnFindNext = findViewById(R.id.btnFindNext);
+        btnFindNext = findViewById(R.id.btnFindNext);
         btnFindClose = findViewById(R.id.btnFindClose);
 
         applyLiquidGlassTheme();
         createNewTab("nova://home");
+
+        // Load binary filter index (~4ms) & wallpaper right after first frame, then live-update Home DOM
+        uiHandler.post(() -> {
+            preloadWallpaperAsync();
+            loadBinaryAndSyncFilterLists(false);
+            if (Build.VERSION.SDK_INT >= 33) {
+                if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                    requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 101);
+                }
+            }
+        });
 
         etUrl.setOnEditorActionListener((v, actionId, event) -> {
             if (actionId == EditorInfo.IME_ACTION_GO ||
@@ -835,8 +1058,7 @@ public class MainActivity extends AppCompatActivity {
             pulseButton(v);
             WebView wv = getCurrentWebView();
             if (wv != null) {
-                String url = wv.getUrl();
-                if (url == null || url.startsWith("https://nova.browser")) loadNovaHome(wv);
+                if (isOnHomePage) loadNovaHome(wv);
                 else wv.reload();
             }
         });
@@ -898,16 +1120,60 @@ public class MainActivity extends AppCompatActivity {
     }
 
     // =========================================================================
-    // LIQUID GLASS v4.0 ENGINE + VIBRANT THEMES + DRAWN VECTOR BUTTON ICONS
+    // LIVE STATS SYNC (FIXES HOMEPAGE & SHIELD RULE COUNT UPDATE BUG)
+    // =========================================================================
+
+    private int getTotalActiveRulesCount() {
+        return adHostHashes.length + trackerHostHashes.length;
+    }
+
+    private void pushLiveStatsToHomeAndShield() {
+        uiHandler.post(() -> {
+            int rulesCount = getTotalActiveRulesCount();
+            String formattedRules = String.format(Locale.US, "%,d", rulesCount);
+            int totalBlocked = adsBlockedCount + trackersBlockedCount;
+            String ramStr = getRamUsageMb();
+
+            // 1. Live-update the open Homepage DOM without flickering or reloading
+            WebView wv = getCurrentWebView();
+            if (wv != null && isOnHomePage) {
+                String js = "(function(){"
+                        + "var a=document.getElementById('nova-tag-rules');if(a)a.textContent='" + formattedRules + "';"
+                        + "var b=document.getElementById('nova-stat-rules');if(b)b.textContent='" + formattedRules + "';"
+                        + "var c=document.getElementById('nova-stat-session');if(c)c.textContent='" + sessionBlockedCount + "';"
+                        + "var d=document.getElementById('nova-stat-total');if(d)d.textContent='" + totalBlocked + "';"
+                        + "var e=document.getElementById('nova-stat-ram');if(e)e.textContent='" + ramStr + "';"
+                        + "})();";
+                wv.evaluateJavascript(js, null);
+            }
+
+            // 2. Live-update the NOVA Shield modal if currently open
+            if (activeShieldStatusTv != null) {
+                StudioPalette pal = getPalette();
+                activeShieldStatusTv.setText(isAdBlockEnabled
+                        ? "ACTIVE  •  " + formattedRules + " Filter Rules"
+                        : "PAUSED  •  Filtering Disabled");
+                activeShieldStatusTv.setTextColor(Color.parseColor(
+                        isAdBlockEnabled ? pal.statusSuccessHex : pal.statusDangerHex));
+            }
+            if (activeShieldSyncBtn != null) {
+                activeShieldSyncBtn.setEnabled(!isSyncingFilters);
+                activeShieldSyncBtn.setText(isSyncingFilters ? "Updating Lists..." : "Update Lists");
+            }
+        });
+    }
+
+    // =========================================================================
+    // MINIMAL STUDIO LIQUID GLASS THEME ENGINE & SMOOTH BAR ANIMATION
     // =========================================================================
 
     private int dp(int v) {
-        return Math.round(v * getResources().getDisplayMetrics().density);
+        return Math.round(v * density);
     }
 
     private void pulseButton(View v) {
-        v.animate().scaleX(0.88f).scaleY(0.88f).setDuration(70)
-            .withEndAction(() -> v.animate().scaleX(1f).scaleY(1f).setDuration(105).start())
+        v.animate().scaleX(0.90f).scaleY(0.90f).setDuration(55)
+            .withEndAction(() -> v.animate().scaleX(1f).scaleY(1f).setDuration(80).start())
             .start();
     }
 
@@ -915,37 +1181,36 @@ public class MainActivity extends AppCompatActivity {
         if (isFullScreen || currentBarHeightDp == targetDp) return;
         currentBarHeightDp = targetDp;
 
+        if (barAnimator != null && barAnimator.isRunning()) {
+            barAnimator.cancel();
+        }
+
         final int targetPx = dp(targetDp);
         final int startPx = topBar.getLayoutParams().height;
         final int targetMargin = targetDp == 0 ? 0 : (targetDp >= 52 ? dp(5) : dp(3));
-        final float targetScale = targetDp >= 52 ? 1.0f : (targetDp == 0 ? 0.85f : 0.92f);
 
-        ValueAnimator anim = ValueAnimator.ofInt(startPx, targetPx);
-        anim.setDuration(220);
-        anim.setInterpolator(new DecelerateInterpolator());
-        anim.addUpdateListener(va -> {
+        barAnimator = ValueAnimator.ofInt(startPx, targetPx);
+        barAnimator.setDuration(165);
+        barAnimator.setInterpolator(new DecelerateInterpolator());
+        barAnimator.addUpdateListener(va -> {
             int val = (int) va.getAnimatedValue();
-            float alpha = targetDp == 0 ? (val / (float) Math.max(1, dp(46))) : 1f;
+            float alpha = targetDp == 0 ? Math.min(1f, Math.max(0f, val / (float) Math.max(1, dp(46)))) : 1f;
 
             LinearLayout.LayoutParams topLp = (LinearLayout.LayoutParams) topBar.getLayoutParams();
             topLp.height = val;
             topLp.topMargin = targetMargin;
             topLp.bottomMargin = targetMargin;
             topBar.setLayoutParams(topLp);
-            topBar.setAlpha(Math.min(1f, Math.max(0f, alpha)));
+            topBar.setAlpha(alpha);
 
             LinearLayout.LayoutParams botLp = (LinearLayout.LayoutParams) bottomBar.getLayoutParams();
             botLp.height = val;
             botLp.topMargin = targetMargin;
             botLp.bottomMargin = targetMargin;
             bottomBar.setLayoutParams(botLp);
-            bottomBar.setAlpha(Math.min(1f, Math.max(0f, alpha)));
+            bottomBar.setAlpha(alpha);
         });
-        anim.start();
-
-        for (View b : new View[]{btnShield, btnTabs, btnMenu, btnBack, btnForward, btnReload, btnHome, btnBookmarks, btnDownloads}) {
-            b.animate().scaleX(targetScale).scaleY(targetScale).setDuration(210).start();
-        }
+        barAnimator.start();
     }
 
     private GradientDrawable makeGlassDrawable(int topColor, int bottomColor, int strokeColor, int radiusDp, int strokeDp) {
@@ -957,182 +1222,82 @@ public class MainActivity extends AppCompatActivity {
         return gd;
     }
 
-    private String getAccentHex() {
-        switch (currentTheme) {
-            case THEME_AMOLED: return "#00E5FF";
-            case THEME_CYBERPUNK: return "#FF2E93";
-            case THEME_SUNSET: return "#FF8A00";
-            case THEME_EMERALD: return "#00F5A0";
-            case THEME_FROST: return "#0066FF";
-            default: return "#00D2FF";
-        }
-    }
-
-    private String getSecondaryAccentHex() {
-        switch (currentTheme) {
-            case THEME_AMOLED: return "#2979FF";
-            case THEME_CYBERPUNK: return "#B84DFF";
-            case THEME_SUNSET: return "#FFD000";
-            case THEME_EMERALD: return "#00D9F5";
-            case THEME_FROST: return "#00B4FF";
-            default: return "#3A7BD5";
-        }
-    }
-
     private void applyLiquidGlassTheme() {
-        boolean isLight = THEME_FROST.equals(currentTheme);
-        String accent = getAccentHex();
-        int accentCol = Color.parseColor(accent);
-        int iconPrimaryCol = isLight ? Color.parseColor("#0F172A") : Color.parseColor("#F8FAFC");
-        int starCol = isLight ? Color.parseColor("#D97706") : Color.parseColor("#FFD000");
+        StudioPalette pal = getPalette();
+        int accentCol = Color.parseColor(pal.accentHex);
 
-        if (isLight) {
-            rootLayout.setBackground(new GradientDrawable(
-                    GradientDrawable.Orientation.TL_BR,
-                    new int[]{Color.parseColor("#E0F2FE"), Color.parseColor("#F8FAFC"), Color.parseColor("#DBEAFE")}));
+        rootLayout.setBackground(new GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                new int[]{pal.bgTop, pal.bgMid, pal.bgBot}));
 
-            int barTop = isIncognito ? Color.parseColor("#E6F3E8FF") : Color.parseColor("#E6FFFFFF");
-            int barBot = isIncognito ? Color.parseColor("#E6E9D5FF") : Color.parseColor("#CCE0F2FE");
-            int rim = Color.parseColor("#990066FF");
+        int barTop = isIncognito ? Color.parseColor(pal.isLight ? "#F2E9E4F5" : "#F01E172B") : pal.barTop;
+        int barBot = isIncognito ? Color.parseColor(pal.isLight ? "#F2DFD6EE" : "#F0151020") : pal.barBot;
+        int rim = isIncognito ? Color.parseColor("#55A78BFA") : pal.rim;
 
-            topBar.setBackground(makeGlassDrawable(barTop, barBot, rim, 20, 1));
-            bottomBar.setBackground(makeGlassDrawable(barTop, barBot, rim, 20, 1));
-            layoutFind.setBackground(makeGlassDrawable(barTop, barBot, rim, 18, 1));
+        topBar.setBackground(makeGlassDrawable(barTop, barBot, rim, 20, 1));
+        bottomBar.setBackground(makeGlassDrawable(barTop, barBot, rim, 20, 1));
+        layoutFind.setBackground(makeGlassDrawable(barTop, barBot, rim, 18, 1));
 
-            etUrl.setBackground(makeGlassDrawable(Color.parseColor("#F2FFFFFF"), Color.parseColor("#E6F1F5F9"), Color.parseColor("#880066FF"), 16, 1));
-            etUrl.setTextColor(Color.parseColor("#0F172A"));
-            etUrl.setHintTextColor(Color.parseColor("#64748B"));
+        etUrl.setBackground(makeGlassDrawable(pal.inputTop, pal.inputBot, pal.inputRim, 16, 1));
+        etUrl.setTextColor(pal.textPrimary);
+        etUrl.setHintTextColor(pal.textMuted);
 
-            etFind.setBackground(makeGlassDrawable(Color.parseColor("#F2FFFFFF"), Color.parseColor("#E6F1F5F9"), Color.parseColor("#880066FF"), 14, 1));
-            etFind.setTextColor(Color.parseColor("#0F172A"));
+        etFind.setBackground(makeGlassDrawable(pal.inputTop, pal.inputBot, pal.inputRim, 14, 1));
+        etFind.setTextColor(pal.textPrimary);
+        etFind.setHintTextColor(pal.textMuted);
+        btnFindNext.setTextColor(accentCol);
 
-            styleGlassPillButton(btnShield, "#AAFFFFFF", "#66DBEAFE", "#880066FF");
-            styleGlassPillButton(btnTabs, "#AAFFFFFF", "#66DBEAFE", "#880066FF");
-            styleGlassPillButton(btnMenu, "#AAFFFFFF", "#66FFFFFF", "#660066FF");
+        progressBar.setProgressTintList(ColorStateList.valueOf(accentCol));
+        progressBar.setProgressBackgroundTintList(ColorStateList.valueOf(pal.cardRim));
 
-            for (View dockBtn : new View[]{btnBack, btnForward, btnReload, btnHome, btnBookmarks, btnDownloads}) {
-                styleGlassPillButton(dockBtn, "#AAFFFFFF", "#66E0F2FE", "#660066FF");
-            }
-            btnTabs.setTextColor(accentCol);
-        } else {
-            int bg1, bg2, bg3, barTop, barBot, rim;
-            if (THEME_AMOLED.equals(currentTheme)) {
-                bg1 = bg2 = bg3 = Color.parseColor("#000000");
-                barTop = Color.parseColor("#F0080C12");
-                barBot = Color.parseColor("#F0000000");
-                rim = Color.parseColor("#8800E5FF");
-            } else if (THEME_CYBERPUNK.equals(currentTheme)) {
-                bg1 = Color.parseColor("#180436");
-                bg2 = Color.parseColor("#350A6B");
-                bg3 = Color.parseColor("#140329");
-                barTop = Color.parseColor("#CC440E80");
-                barBot = Color.parseColor("#CC210645");
-                rim = Color.parseColor("#99FF2E93");
-            } else if (THEME_SUNSET.equals(currentTheme)) {
-                bg1 = Color.parseColor("#240902");
-                bg2 = Color.parseColor("#471705");
-                bg3 = Color.parseColor("#1A0602");
-                barTop = Color.parseColor("#CC591D06");
-                barBot = Color.parseColor("#CC2E0D03");
-                rim = Color.parseColor("#99FF8A00");
-            } else if (THEME_EMERALD.equals(currentTheme)) {
-                bg1 = Color.parseColor("#021F17");
-                bg2 = Color.parseColor("#054030");
-                bg3 = Color.parseColor("#02140F");
-                barTop = Color.parseColor("#CC074D3A");
-                barBot = Color.parseColor("#CC03291F");
-                rim = Color.parseColor("#9900F5A0");
-            } else {
-                bg1 = Color.parseColor("#061438");
-                bg2 = Color.parseColor("#0F2D75");
-                bg3 = Color.parseColor("#050F2B");
-                barTop = Color.parseColor("#CC12388A");
-                barBot = Color.parseColor("#CC091D4D");
-                rim = Color.parseColor("#9900D2FF");
-            }
-
-            if (isIncognito) {
-                barTop = Color.parseColor("#D94A044E");
-                barBot = Color.parseColor("#D92E0538");
-                rim = Color.parseColor("#AAE879F9");
-            }
-
-            rootLayout.setBackground(new GradientDrawable(
-                    GradientDrawable.Orientation.TL_BR,
-                    new int[]{bg1, bg2, bg3}));
-
-            topBar.setBackground(makeGlassDrawable(barTop, barBot, rim, 20, 1));
-            bottomBar.setBackground(makeGlassDrawable(barTop, barBot, rim, 20, 1));
-            layoutFind.setBackground(makeGlassDrawable(barTop, barBot, rim, 18, 1));
-
-            etUrl.setBackground(makeGlassDrawable(Color.parseColor("#99040914"), Color.parseColor("#990E1A33"), rim, 16, 1));
-            etUrl.setTextColor(Color.parseColor("#FFFFFF"));
-            etUrl.setHintTextColor(Color.parseColor("#CBD5E1"));
-
-            etFind.setBackground(makeGlassDrawable(Color.parseColor("#AA040914"), Color.parseColor("#AA0E1A33"), rim, 14, 1));
-            etFind.setTextColor(Color.parseColor("#FFFFFF"));
-
-            styleGlassPillButton(btnShield, "#33FFFFFF", "#16FFFFFF", "#66FFFFFF");
-            styleGlassPillButton(btnTabs, "#38FFFFFF", "#18FFFFFF", "#77FFFFFF");
-            styleGlassPillButton(btnMenu, "#2EFFFFFF", "#14FFFFFF", "#55FFFFFF");
-
-            for (View dockBtn : new View[]{btnBack, btnForward, btnReload, btnHome, btnBookmarks, btnDownloads}) {
-                styleGlassPillButton(dockBtn, "#26FFFFFF", "#10FFFFFF", "#44FFFFFF");
-            }
-            btnTabs.setTextColor(accentCol);
+        // Uniform, balanced glass pills across Top Bar & Bottom Dock
+        for (View pill : new View[]{btnShield, btnTabs, btnMenu, btnBack, btnForward, btnReload, btnHome, btnBookmarks, btnDownloads}) {
+            pill.setBackground(makeGlassDrawable(pal.pillTop, pal.pillBot, pal.pillRim, 13, 1));
         }
 
-        // Apply crisp drawn vector icons to all top bar & bottom dock controls
+        btnTabs.setTextColor(pal.textPrimary);
+
         updateShieldToolbarIcon(false);
-        btnMenu.setImageDrawable(icon(IC_MENU, iconPrimaryCol, 19));
-        btnFindClose.setImageDrawable(icon(IC_CLOSE, Color.parseColor("#FB7185"), 17));
-        btnBack.setImageDrawable(icon(IC_BACK, iconPrimaryCol, 20));
-        btnForward.setImageDrawable(icon(IC_FORWARD, iconPrimaryCol, 20));
-        btnReload.setImageDrawable(icon(IC_RELOAD, iconPrimaryCol, 19));
-        btnHome.setImageDrawable(icon(IC_HOME, accentCol, 20));
-        btnBookmarks.setImageDrawable(icon(IC_STAR, starCol, 19));
+        btnMenu.setImageDrawable(icon(IC_MENU, pal.textPrimary, 19));
+        btnFindClose.setImageDrawable(icon(IC_CLOSE, pal.textSecondary, 17));
+        btnBack.setImageDrawable(icon(IC_BACK, pal.textSecondary, 19));
+        btnForward.setImageDrawable(icon(IC_FORWARD, pal.textSecondary, 19));
+        btnReload.setImageDrawable(icon(IC_RELOAD, pal.textSecondary, 18));
+        btnHome.setImageDrawable(icon(IC_HOME, accentCol, 19));
+        btnBookmarks.setImageDrawable(icon(IC_STAR, pal.textSecondary, 18));
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-            topBar.setElevation(dp(6));
-            bottomBar.setElevation(dp(6));
+            topBar.setElevation(dp(4));
+            bottomBar.setElevation(dp(4));
         }
         updateDownloadDockBadge();
     }
 
     private void updateShieldToolbarIcon(boolean insecureHttp) {
+        StudioPalette pal = getPalette();
         int col = !isAdBlockEnabled
-                ? Color.parseColor("#FB7185")
-                : (insecureHttp ? Color.parseColor("#FFD000") : Color.parseColor(getAccentHex()));
+                ? Color.parseColor(pal.statusDangerHex)
+                : (insecureHttp ? Color.parseColor(pal.statusWarnHex) : Color.parseColor(pal.accentHex));
         int type = !isAdBlockEnabled ? IC_SHIELD_OFF : (insecureHttp ? IC_SHIELD_WARN : IC_SHIELD);
-        btnShield.setImageDrawable(icon(type, col, 20));
-    }
-
-    private void styleGlassPillButton(View v, String topHex, String botHex, String strokeHex) {
-        v.setBackground(makeGlassDrawable(
-                Color.parseColor(topHex),
-                Color.parseColor(botHex),
-                Color.parseColor(strokeHex),
-                13, 1));
+        btnShield.setImageDrawable(icon(type, col, 19));
     }
 
     private void updateDownloadDockBadge() {
         int activeCount = DownloadService.getActiveCount();
         uiHandler.post(() -> {
-            int col = activeCount > 0 ? Color.parseColor("#00F5A0") : Color.parseColor(getAccentHex());
-            btnDownloads.setImageDrawable(iconWithBadge(IC_DOWNLOAD, col, 20, activeCount));
+            StudioPalette pal = getPalette();
+            int col = activeCount > 0 ? Color.parseColor(pal.statusSuccessHex) : pal.textSecondary;
+            btnDownloads.setImageDrawable(iconWithBadge(IC_DOWNLOAD, col, 19, activeCount));
         });
     }
 
-    // Reusable Liquid Glass UI Builders (with drawn vector icons, zero emojis)
+    // Minimalist Theme-Aware Glass UI Builders
     private LinearLayout createGlassCard() {
+        StudioPalette pal = getPalette();
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setPadding(dp(13), dp(11), dp(13), dp(11));
-        card.setBackground(makeGlassDrawable(
-                Color.parseColor("#CC142442"),
-                Color.parseColor("#CC0B152B"),
-                Color.parseColor("#4DFFFFFF"),
-                16, 1));
+        card.setBackground(makeGlassDrawable(pal.cardTop, pal.cardBot, pal.cardRim, 16, 1));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.setMargins(0, 0, 0, dp(9));
@@ -1140,27 +1305,38 @@ public class MainActivity extends AppCompatActivity {
         return card;
     }
 
-    private Button createGlassButton(String text, int iconType, String topHex, String botHex, String textHex) {
+    private Button createSecondaryButton(String text, int iconType) {
+        StudioPalette pal = getPalette();
+        return createStyledButton(text, iconType, pal.pillTop, pal.pillBot, pal.pillRim, pal.textPrimary);
+    }
+
+    private Button createPrimaryButton(String text, int iconType) {
+        StudioPalette pal = getPalette();
+        return createStyledButton(text, iconType, pal.primaryBtnTop, pal.primaryBtnBot, pal.pillRim, pal.primaryBtnText);
+    }
+
+    private Button createDangerButton(String text, int iconType) {
+        StudioPalette pal = getPalette();
+        return createStyledButton(text, iconType, pal.dangerBtnTop, pal.dangerBtnBot,
+                Color.parseColor("#44EF4444"), pal.dangerBtnText);
+    }
+
+    private Button createStyledButton(String text, int iconType, int topCol, int botCol, int strokeCol, int textCol) {
         Button b = new Button(this);
         b.setText(text);
         b.setAllCaps(false);
         b.setTextSize(12.5f);
         b.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        int tCol = Color.parseColor(textHex);
-        b.setTextColor(tCol);
+        b.setTextColor(textCol);
         b.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
-        b.setBackground(makeGlassDrawable(
-                Color.parseColor(topHex),
-                Color.parseColor(botHex),
-                Color.parseColor("#4DFFFFFF"),
-                12, 1));
+        b.setBackground(makeGlassDrawable(topCol, botCol, strokeCol, 12, 1));
         b.setPadding(dp(12), 0, dp(10), 0);
         b.setMinHeight(0);
         b.setMinimumHeight(0);
         b.setSingleLine(true);
         b.setEllipsize(TextUtils.TruncateAt.END);
         if (iconType > 0) {
-            b.setCompoundDrawablesWithIntrinsicBounds(icon(iconType, tCol, 16), null, null, null);
+            b.setCompoundDrawablesWithIntrinsicBounds(icon(iconType, textCol, 16), null, null, null);
             b.setCompoundDrawablePadding(dp(8));
         } else {
             b.setGravity(Gravity.CENTER);
@@ -1169,6 +1345,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private LinearLayout createModalHeader(String title, int iconType, Runnable onClose) {
+        StudioPalette pal = getPalette();
         LinearLayout hdr = new LinearLayout(this);
         hdr.setOrientation(LinearLayout.HORIZONTAL);
         hdr.setGravity(Gravity.CENTER_VERTICAL);
@@ -1176,7 +1353,7 @@ public class MainActivity extends AppCompatActivity {
 
         if (iconType > 0) {
             ImageView iv = new ImageView(this);
-            iv.setImageDrawable(icon(iconType, Color.parseColor(getAccentHex()), 20));
+            iv.setImageDrawable(icon(iconType, Color.parseColor(pal.accentHex), 19));
             LinearLayout.LayoutParams ivLp = new LinearLayout.LayoutParams(dp(22), dp(22));
             ivLp.setMargins(0, 0, dp(9), 0);
             hdr.addView(iv, ivLp);
@@ -1184,43 +1361,37 @@ public class MainActivity extends AppCompatActivity {
 
         TextView tvTitle = new TextView(this);
         tvTitle.setText(title);
-        tvTitle.setTextColor(Color.parseColor("#FFFFFF"));
+        tvTitle.setTextColor(pal.textPrimary);
         tvTitle.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
         tvTitle.setTextSize(16.5f);
         hdr.addView(tvTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         ImageButton btnX = new ImageButton(this);
-        btnX.setImageDrawable(icon(IC_CLOSE, Color.parseColor("#E2E8F0"), 16));
+        btnX.setImageDrawable(icon(IC_CLOSE, pal.textSecondary, 16));
         btnX.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
-        btnX.setBackground(makeGlassDrawable(
-                Color.parseColor("#33FFFFFF"),
-                Color.parseColor("#18FFFFFF"),
-                Color.parseColor("#55FFFFFF"),
-                11, 1));
+        btnX.setBackground(makeGlassDrawable(pal.pillTop, pal.pillBot, pal.pillRim, 11, 1));
         btnX.setOnClickListener(v -> onClose.run());
         hdr.addView(btnX, new LinearLayout.LayoutParams(dp(34), dp(34)));
         return hdr;
     }
 
-    private TextView makeSectionLabel(String title, String accentHex) {
+    private TextView makeSectionLabel(String title) {
+        StudioPalette pal = getPalette();
         TextView tv = new TextView(this);
         tv.setText(title);
-        tv.setTextColor(Color.parseColor(accentHex));
+        tv.setTextColor(pal.textMuted);
         tv.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
-        tv.setTextSize(10.8f);
-        tv.setLetterSpacing(0.06f);
+        tv.setTextSize(10.5f);
+        tv.setLetterSpacing(0.08f);
         tv.setPadding(dp(2), 0, 0, dp(7));
         return tv;
     }
 
     private LinearLayout createModalOuterContainer() {
+        StudioPalette pal = getPalette();
         LinearLayout outer = new LinearLayout(this);
         outer.setOrientation(LinearLayout.VERTICAL);
-        outer.setBackground(makeGlassDrawable(
-                Color.parseColor("#F50A1429"),
-                Color.parseColor("#F5050B18"),
-                Color.parseColor("#88" + getAccentHex().substring(1)),
-                24, 1));
+        outer.setBackground(makeGlassDrawable(pal.modalTop, pal.modalBot, pal.modalRim, 22, 1));
         outer.setPadding(dp(14), dp(14), dp(14), dp(14));
         return outer;
     }
@@ -1236,20 +1407,19 @@ public class MainActivity extends AppCompatActivity {
                     ? (int) (getResources().getDisplayMetrics().heightPixels * 0.82f)
                     : ViewGroup.LayoutParams.WRAP_CONTENT;
             dialog.getWindow().setLayout(ViewGroup.LayoutParams.MATCH_PARENT, h);
-            dialog.getWindow().setDimAmount(0.72f);
+            dialog.getWindow().setDimAmount(0.66f);
         }
         dialog.show();
     }
 
     // =========================================================================
-    // LIQUID GLASS MAIN MENU (ORGANIZED, DRAWN ICONS, SEPARATE SETTINGS)
+    // LIQUID GLASS MAIN MENU & SETTINGS
     // =========================================================================
 
     private void showLiquidGlassMainMenu() {
         Dialog dialog = new Dialog(this);
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
         WebView wv = getCurrentWebView();
-        String accent = getAccentHex();
 
         LinearLayout outer = createModalOuterContainer();
         outer.addView(createModalHeader("NOVA Browser  v" + APP_VERSION, IC_BOLT, dialog::dismiss));
@@ -1260,9 +1430,8 @@ public class MainActivity extends AppCompatActivity {
         stack.setOrientation(LinearLayout.VERTICAL);
         sc.addView(stack);
 
-        // Section 1: Core Hub
         LinearLayout hubCard = createGlassCard();
-        hubCard.addView(makeSectionLabel("QUICK HUB", accent));
+        hubCard.addView(makeSectionLabel("QUICK HUB"));
         addMenuPairRow(hubCard,
             "NOVA Shield", IC_SHIELD, () -> { dialog.dismiss(); showOrganizedShieldDashboard(); },
             "Downloads", IC_DOWNLOAD, () -> { dialog.dismiss(); showTurboDownloadManager(); });
@@ -1271,9 +1440,8 @@ public class MainActivity extends AppCompatActivity {
             "Themes & WP", IC_PALETTE, () -> { dialog.dismiss(); showCustomizeThemeDialog(); });
         stack.addView(hubCard);
 
-        // Section 2: Current Page & Privacy
         LinearLayout pageCard = createGlassCard();
-        pageCard.addView(makeSectionLabel("PAGE & PRIVACY", accent));
+        pageCard.addView(makeSectionLabel("PAGE & PRIVACY"));
         addMenuPairRow(pageCard,
             isNoJsBypassActive ? "Bypass (No-JS)" : "Login Bypass", IC_UNLOCK, () -> { dialog.dismiss(); showLoginBypassDialog(wv); },
             "Reader View", IC_BOOK, () -> { dialog.dismiss(); applyCleanReaderMode(wv); });
@@ -1285,15 +1453,14 @@ public class MainActivity extends AppCompatActivity {
             "Share / QR", IC_SHARE, () -> { dialog.dismiss(); shareOrCopyUrl(wv); });
         stack.addView(pageCard);
 
-        // Section 3: Library & Settings
         LinearLayout moreCard = createGlassCard();
-        moreCard.addView(makeSectionLabel("LIBRARY & SYSTEM", accent));
+        moreCard.addView(makeSectionLabel("LIBRARY & SYSTEM"));
         addMenuPairRow(moreCard,
             "History", IC_HISTORY, () -> { dialog.dismiss(); showHistoryDialog(); },
             "Settings", IC_SETTINGS, () -> { dialog.dismiss(); showSettingsDialog(); });
         stack.addView(moreCard);
 
-        Button btnDev = createGlassButton("About & Contact Developer", IC_USER, "#0072FF", "#4F46E5", "#FFFFFF");
+        Button btnDev = createPrimaryButton("About & Contact Developer", IC_USER);
         btnDev.setOnClickListener(v -> { dialog.dismiss(); showAboutDeveloperDialog(); });
         stack.addView(btnDev, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(40)));
 
@@ -1305,13 +1472,12 @@ public class MainActivity extends AppCompatActivity {
         Dialog dialog = new Dialog(this);
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
         WebView wv = getCurrentWebView();
-        String accent = getAccentHex();
 
         LinearLayout outer = createModalOuterContainer();
         outer.addView(createModalHeader("Browser Settings", IC_SETTINGS, dialog::dismiss));
 
         LinearLayout card = createGlassCard();
-        card.addView(makeSectionLabel("PREFERENCES & PERFORMANCE", accent));
+        card.addView(makeSectionLabel("PREFERENCES & PERFORMANCE"));
         addMenuPairRow(card,
             "Engine: " + searchEngineName, IC_SEARCH, () -> { dialog.dismiss(); showSearchEngineDialog(); },
             "RAM (" + getRamUsageMb() + ")", IC_BOLT, () -> { dialog.dismiss(); showPerformanceOptimizerDialog(); });
@@ -1328,13 +1494,13 @@ public class MainActivity extends AppCompatActivity {
             "FullScreen: " + (isFullScreen ? "ON" : "OFF"), IC_DESKTOP, () -> { dialog.dismiss(); toggleFullScreen(); },
             "Translate Page", IC_GLOBE, () -> {
                 dialog.dismiss();
-                if (wv != null && wv.getUrl() != null && !wv.getUrl().startsWith("https://nova.browser")) {
+                if (wv != null && !isOnHomePage && wv.getUrl() != null) {
                     wv.loadUrl("https://translate.google.com/translate?sl=auto&tl=en&u=" + Uri.encode(wv.getUrl()));
                 }
             });
         outer.addView(card);
 
-        Button btnClear = createGlassButton("Clear Cache, Cookies & History", IC_TRASH, "#33EF4444", "#1AEF4444", "#FCA5A5");
+        Button btnClear = createDangerButton("Clear Cache, Cookies & History", IC_TRASH);
         btnClear.setOnClickListener(v -> { dialog.dismiss(); clearBrowserData(wv); });
         outer.addView(btnClear, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(40)));
 
@@ -1349,13 +1515,13 @@ public class MainActivity extends AppCompatActivity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         rLp.setMargins(0, 0, 0, dp(7));
 
-        Button b1 = createGlassButton(leftLabel, leftIcon, "#2BFFFFFF", "#12FFFFFF", "#F8FAFC");
+        Button b1 = createSecondaryButton(leftLabel, leftIcon);
         b1.setOnClickListener(v -> leftAct.run());
         LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(0, dp(39), 1f);
         lp1.setMargins(0, 0, dp(7), 0);
         row.addView(b1, lp1);
 
-        Button b2 = createGlassButton(rightLabel, rightIcon, "#2BFFFFFF", "#12FFFFFF", "#F8FAFC");
+        Button b2 = createSecondaryButton(rightLabel, rightIcon);
         b2.setOnClickListener(v -> rightAct.run());
         row.addView(b2, new LinearLayout.LayoutParams(0, dp(39), 1f));
 
@@ -1363,16 +1529,18 @@ public class MainActivity extends AppCompatActivity {
     }
 
     // =========================================================================
-    // LIQUID GLASS NOVA SHIELD v5 DASHBOARD (VERIFIABLE ANALYTICS, ZERO EMOJIS)
+    // NOVA SHIELD v5 DASHBOARD (LIVE RULE COUNT SYNC + MINIMAL STUDIO COLORS)
     // =========================================================================
 
     private void showOrganizedShieldDashboard() {
         WebView wv = getCurrentWebView();
+        StudioPalette pal = getPalette();
         String currentUrl = (wv != null && wv.getUrl() != null) ? wv.getUrl() : "nova://home";
         String host = Uri.parse(currentUrl).getHost();
         boolean isHome = host == null || host.contains("nova.browser");
         boolean isHttps = currentUrl.startsWith("https://");
-        int rulesLoaded = adHostHashes.length + trackerHostHashes.length;
+        int rulesLoaded = getTotalActiveRulesCount();
+        String lastSync = prefs.getString("shield_last_sync", "Not synced yet");
 
         Dialog dialog = new Dialog(this);
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
@@ -1380,32 +1548,29 @@ public class MainActivity extends AppCompatActivity {
         LinearLayout outer = createModalOuterContainer();
         outer.addView(createModalHeader("NOVA Shield v5", IC_SHIELD, dialog::dismiss));
 
-        // Master Status Card
         LinearLayout masterCard = createGlassCard();
         TextView tvStatus = new TextView(this);
         tvStatus.setText(isAdBlockEnabled
                 ? "ACTIVE  •  " + String.format(Locale.US, "%,d", rulesLoaded) + " Filter Rules"
                 : "PAUSED  •  Filtering Disabled");
-        tvStatus.setTextColor(Color.parseColor(isAdBlockEnabled ? "#00F5A0" : "#FB7185"));
+        tvStatus.setTextColor(Color.parseColor(isAdBlockEnabled ? pal.statusSuccessHex : pal.statusDangerHex));
         tvStatus.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
         tvStatus.setTextSize(13.5f);
         masterCard.addView(tvStatus);
+        activeShieldStatusTv = tvStatus;
 
         TextView tvSite = new TextView(this);
         tvSite.setText(isHome
                 ? "Local Start Page  •  3rd-Party Cookies Blocked"
                 : host + "  •  " + (isHttps ? "HTTPS Encrypted" : "Unencrypted HTTP"));
-        tvSite.setTextColor(Color.parseColor("#CBD5E1"));
+        tvSite.setTextColor(pal.textSecondary);
         tvSite.setTextSize(12f);
         tvSite.setPadding(0, dp(3), 0, dp(10));
         masterCard.addView(tvSite);
 
-        Button btnMaster = createGlassButton(
-                isAdBlockEnabled ? "Pause Shield Protection" : "Activate Shield Protection",
-                isAdBlockEnabled ? IC_PAUSE : IC_SHIELD,
-                isAdBlockEnabled ? "#33EF4444" : "#00B09B",
-                isAdBlockEnabled ? "#1AEF4444" : "#00F5A0",
-                isAdBlockEnabled ? "#FCA5A5" : "#041E15");
+        Button btnMaster = isAdBlockEnabled
+                ? createDangerButton("Pause Shield Protection", IC_PAUSE)
+                : createPrimaryButton("Activate Shield Protection", IC_SHIELD);
         btnMaster.setOnClickListener(v -> {
             isAdBlockEnabled = !isAdBlockEnabled;
             prefs.edit().putBoolean("adblock_enabled", isAdBlockEnabled).apply();
@@ -1416,38 +1581,36 @@ public class MainActivity extends AppCompatActivity {
         masterCard.addView(btnMaster, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(39)));
         outer.addView(masterCard);
 
-        // 3 Verifiable Live Analytics Cards
         LinearLayout statsRow = new LinearLayout(this);
         statsRow.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout.LayoutParams srLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         srLp.setMargins(0, 0, 0, dp(10));
-        statsRow.addView(makeMiniStatCard(String.valueOf(pageBlockedCount), "This Page", getAccentHex()),
+        statsRow.addView(makeMiniStatCard(String.valueOf(pageBlockedCount), "This Page", pal.textPrimary),
                 new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        statsRow.addView(makeMiniStatCard(String.valueOf(sessionBlockedCount), "Session", "#FFFFFF"),
+        statsRow.addView(makeMiniStatCard(String.valueOf(sessionBlockedCount), "Session", pal.textPrimary),
                 new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        statsRow.addView(makeMiniStatCard(String.valueOf(adsBlockedCount + trackersBlockedCount), "Total Blocked", "#00F5A0"),
+        statsRow.addView(makeMiniStatCard(String.valueOf(adsBlockedCount + trackersBlockedCount), "Total Blocked", Color.parseColor(pal.statusSuccessHex)),
                 new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         outer.addView(statsRow, srLp);
 
-        // Protection Modules & Sources Card
         LinearLayout modCard = createGlassCard();
-        modCard.addView(makeSectionLabel("ACTIVE FILTER MODULES", getAccentHex()));
+        modCard.addView(makeSectionLabel("ACTIVE FILTER MODULES"));
 
         TextView tvMods = new TextView(this);
-        tvMods.setText("Lists: StevenBlack, HaGeZi Light, AdAway, Peter Lowe\n"
-                + "Index: 64-bit FNV-1a Hash Array (~1.4 MB Heap)\n"
-                + "YouTube & Spotify Ad Filtering: Enabled\n"
-                + "Interstitial & Pop-Up Blocker: " + (isAggressiveInterstitialBlock ? "Enabled" : "Disabled"));
-        tvMods.setTextColor(Color.parseColor("#CBD5E1"));
+        tvMods.setText("Lists: StevenBlack, HaGeZi Light & Pro, AdAway, Peter Lowe\n"
+                + "Index: Binary FNV-1a Hash Array (~4ms Load)\n"
+                + "Last Synced: " + lastSync + "\n"
+                + "YouTube & Spotify Ad Filtering: Enabled");
+        tvMods.setTextColor(pal.textSecondary);
         tvMods.setTextSize(11.8f);
         tvMods.setLineSpacing(dp(2), 1f);
         tvMods.setPadding(0, 0, 0, dp(9));
         modCard.addView(tvMods);
 
-        Button btnTogglePop = createGlassButton(
+        Button btnTogglePop = createSecondaryButton(
                 isAggressiveInterstitialBlock ? "Pop-Up & Interstitial Killer: ON" : "Pop-Up & Interstitial Killer: OFF",
-                IC_BOLT, "#2B00D2FF", "#166366F1", "#E0F2FE");
+                IC_BOLT);
         btnTogglePop.setOnClickListener(v -> {
             isAggressiveInterstitialBlock = !isAggressiveInterstitialBlock;
             prefs.edit().putBoolean("aggressive_interstitial", isAggressiveInterstitialBlock).apply();
@@ -1460,24 +1623,31 @@ public class MainActivity extends AppCompatActivity {
         LinearLayout bottomRow = new LinearLayout(this);
         bottomRow.setOrientation(LinearLayout.HORIZONTAL);
 
-        Button btnSync = createGlassButton("Update Lists", IC_RELOAD, "#2BFFFFFF", "#12FFFFFF", "#FFFFFF");
+        Button btnSync = createSecondaryButton(isSyncingFilters ? "Updating Lists..." : "Update Lists", IC_RELOAD);
+        btnSync.setEnabled(!isSyncingFilters);
+        activeShieldSyncBtn = btnSync;
         LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(0, dp(39), 1f);
         if (!isHome) sLp.setMargins(0, 0, dp(8), 0);
         btnSync.setOnClickListener(v -> {
-            Toast.makeText(this, "Refreshing filter database...", Toast.LENGTH_SHORT).show();
-            loadCachedAndSyncFilterLists(true);
-            dialog.dismiss();
+            btnSync.setEnabled(false);
+            btnSync.setText("Updating Lists...");
+            loadBinaryAndSyncFilterLists(true);
         });
         bottomRow.addView(btnSync, sLp);
 
         if (!isHome) {
             boolean allowlisted = allowlistDomains.contains(host);
-            Button btnAllow = createGlassButton(
+            Button btnAllow = createStyledButton(
                     allowlisted ? "Untrust Site" : "Trust Site",
-                    IC_CHECK, "#33FFD000", "#1AFFD000", "#FFE566");
+                    IC_CHECK,
+                    Color.parseColor("#24FBBF24"),
+                    Color.parseColor("#12FBBF24"),
+                    Color.parseColor("#44FBBF24"),
+                    Color.parseColor(pal.statusWarnHex));
             btnAllow.setOnClickListener(v -> {
                 if (allowlisted) allowlistDomains.remove(host);
                 else allowlistDomains.add(host);
+                hostVerdictCache.clear();
                 prefs.edit().putStringSet("allowlist", allowlistDomains).apply();
                 if (wv != null) wv.reload();
                 dialog.dismiss();
@@ -1486,26 +1656,28 @@ public class MainActivity extends AppCompatActivity {
         }
         outer.addView(bottomRow);
 
+        dialog.setOnDismissListener(d -> {
+            activeShieldStatusTv = null;
+            activeShieldSyncBtn = null;
+        });
+
         showGlassModal(dialog, outer, false);
     }
 
-    private LinearLayout makeMiniStatCard(String value, String label, String colorHex) {
+    private LinearLayout makeMiniStatCard(String value, String label, int valueColor) {
+        StudioPalette pal = getPalette();
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setGravity(Gravity.CENTER);
         box.setPadding(dp(6), dp(9), dp(6), dp(9));
-        box.setBackground(makeGlassDrawable(
-                Color.parseColor("#B8162544"),
-                Color.parseColor("#B80B1426"),
-                Color.parseColor("#44FFFFFF"),
-                13, 1));
+        box.setBackground(makeGlassDrawable(pal.cardTop, pal.cardBot, pal.cardRim, 13, 1));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.setMargins(dp(3), 0, dp(3), 0);
 
         TextView tvVal = new TextView(this);
         tvVal.setText(value);
-        tvVal.setTextColor(Color.parseColor(colorHex));
+        tvVal.setTextColor(valueColor);
         tvVal.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
         tvVal.setTextSize(15f);
         tvVal.setGravity(Gravity.CENTER);
@@ -1513,7 +1685,7 @@ public class MainActivity extends AppCompatActivity {
 
         TextView tvLbl = new TextView(this);
         tvLbl.setText(label);
-        tvLbl.setTextColor(Color.parseColor("#CBD5E1"));
+        tvLbl.setTextColor(pal.textMuted);
         tvLbl.setTextSize(10.5f);
         tvLbl.setGravity(Gravity.CENTER);
         box.addView(tvLbl);
@@ -1524,7 +1696,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     // =========================================================================
-    // UPGRADED 4-MODE LOGIN / SIGN-UP WALL BYPASS (LIQUID GLASS MODAL)
+    // 4-MODE LOGIN / SIGN-UP WALL BYPASS
     // =========================================================================
 
     private void resetTabNoJsMode(WebView wv) {
@@ -1535,11 +1707,12 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void showLoginBypassDialog(WebView wv) {
-        if (wv == null || wv.getUrl() == null || wv.getUrl().startsWith("https://nova.browser")) {
+        if (wv == null || isOnHomePage || wv.getUrl() == null) {
             Toast.makeText(this, "Open a website first to bypass a login wall", Toast.LENGTH_SHORT).show();
             return;
         }
         final String currentUrl = wv.getUrl();
+        StudioPalette pal = getPalette();
 
         Dialog dialog = new Dialog(this);
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
@@ -1548,12 +1721,12 @@ public class MainActivity extends AppCompatActivity {
         outer.addView(createModalHeader("Login & Wall Bypass", IC_UNLOCK, dialog::dismiss));
 
         LinearLayout card = createGlassCard();
-        card.addView(makeSectionLabel("SELECT BYPASS METHOD", getAccentHex()));
+        card.addView(makeSectionLabel("SELECT BYPASS METHOD"));
 
         LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(40));
         bLp.setMargins(0, 0, 0, dp(7));
 
-        Button b1 = createGlassButton("1. Persistent Modal, Blur & Scroll Unlock", IC_UNLOCK, "#0072FF", "#00C6FF", "#FFFFFF");
+        Button b1 = createPrimaryButton("1. Persistent Modal, Blur & Scroll Unlock", IC_UNLOCK);
         b1.setOnClickListener(v -> {
             dialog.dismiss();
             injectPersistentWallBypass(wv);
@@ -1561,11 +1734,10 @@ public class MainActivity extends AppCompatActivity {
         });
         card.addView(b1, bLp);
 
-        Button b2 = createGlassButton("2. Reload via Google Referer (Fresh Cookies)", IC_RELOAD, "#2BFFFFFF", "#12FFFFFF", "#F8FAFC");
+        Button b2 = createSecondaryButton("2. Reload via Google Referer (Fresh Cookies)", IC_RELOAD);
         b2.setOnClickListener(v -> {
             dialog.dismiss();
             CookieManager.getInstance().removeSessionCookies(null);
-            CookieManager.getInstance().flush();
             Map<String, String> headers = new HashMap<>();
             headers.put("Referer", "https://www.google.com/");
             wv.loadUrl(currentUrl, headers);
@@ -1573,12 +1745,11 @@ public class MainActivity extends AppCompatActivity {
         });
         card.addView(b2, bLp);
 
-        Button b3 = createGlassButton(
-                isNoJsBypassActive ? "3. No-JavaScript Mode: ON (Tap to Restore)" : "3. No-JavaScript Mode (Defeats JS Gates)",
-                IC_BOLT,
-                isNoJsBypassActive ? "#33FFD000" : "#2BFFFFFF",
-                isNoJsBypassActive ? "#1AFFD000" : "#12FFFFFF",
-                isNoJsBypassActive ? "#FFE566" : "#F8FAFC");
+        Button b3 = isNoJsBypassActive
+                ? createStyledButton("3. No-JavaScript Mode: ON (Tap to Restore)", IC_BOLT,
+                    Color.parseColor("#24FBBF24"), Color.parseColor("#12FBBF24"),
+                    Color.parseColor("#44FBBF24"), Color.parseColor(pal.statusWarnHex))
+                : createSecondaryButton("3. No-JavaScript Mode (Defeats JS Gates)", IC_BOLT);
         b3.setOnClickListener(v -> {
             dialog.dismiss();
             isNoJsBypassActive = !isNoJsBypassActive;
@@ -1590,7 +1761,7 @@ public class MainActivity extends AppCompatActivity {
         });
         card.addView(b3, bLp);
 
-        Button b4 = createGlassButton("4. Clean Reader Extractor", IC_BOOK, "#2BFFFFFF", "#12FFFFFF", "#F8FAFC");
+        Button b4 = createSecondaryButton("4. Clean Reader Extractor", IC_BOOK);
         b4.setOnClickListener(v -> {
             dialog.dismiss();
             applyCleanReaderMode(wv);
@@ -1602,12 +1773,13 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void injectPersistentWallBypass(WebView wv) {
-        String js = "javascript:(function(){"
+        String js = "(function(){"
             + "var old=document.getElementById('__nova_bypass_css');if(old)old.remove();"
             + "var st=document.createElement('style');st.id='__nova_bypass_css';"
             + "st.innerHTML='html,body{overflow:auto!important;overflow-y:auto!important;position:static!important;height:auto!important;max-height:none!important;pointer-events:auto!important;user-select:auto!important;}"
             + ".modal-backdrop,.paywall,.paywall-overlay,.login-wall,.signup-wall,.regwall,[class*=\"paywall\"],[id*=\"paywall\"],[class*=\"login-modal\"],[class*=\"signup-modal\"],[class*=\"auth-modal\"],[class*=\"gate-overlay\"]{display:none!important;visibility:hidden!important;pointer-events:none!important;}';"
             + "(document.head||document.documentElement).appendChild(st);"
+            + "var timer=0;"
             + "function sweep(){"
             + "try{"
             + "document.documentElement.style.setProperty('overflow','auto','important');"
@@ -1617,16 +1789,15 @@ public class MainActivity extends AppCompatActivity {
             + "var vw=window.innerWidth,vh=window.innerHeight;"
             + "document.querySelectorAll('div,section,aside,dialog').forEach(function(el){"
             + "if(!el||el===document.body||el===document.documentElement)return;"
+            + "var idc=((el.id||'')+' '+(el.className||'')+' '+(el.getAttribute('role')||'')).toLowerCase();"
+            + "var isModal=(el.getAttribute('aria-modal')==='true'||el.getAttribute('role')==='dialog'||el.tagName==='DIALOG');"
+            + "var isWallName=/login|signin|signup|register|paywall|regwall|auth|backdrop|overlay|modal|gate/.test(idc);"
+            + "if(!isModal&&!isWallName&&!el.style.filter)return;"
             + "var cs=window.getComputedStyle(el);"
             + "if(cs.filter&&cs.filter.indexOf('blur')!==-1){el.style.setProperty('filter','none','important');}"
-            + "if(cs.webkitFilter&&cs.webkitFilter.indexOf('blur')!==-1){el.style.setProperty('-webkit-filter','none','important');}"
-            + "if(cs.maxHeight&&cs.maxHeight!=='none'&&parseInt(cs.maxHeight)>150&&cs.overflow==='hidden'){el.style.setProperty('max-height','none','important');el.style.setProperty('overflow','visible','important');}"
             + "var pos=cs.position;var zi=parseInt(cs.zIndex)||0;"
-            + "var idc=((el.id||'')+' '+(el.className||'')+' '+(el.getAttribute('role')||'')).toLowerCase();"
             + "var txt=(el.innerText||'').toLowerCase();"
-            + "var isModal=(el.getAttribute('aria-modal')==='true'||el.getAttribute('role')==='dialog'||el.tagName==='DIALOG');"
             + "var isAuth=/log ?in|sign ?in|sign ?up|create account|continue with google|register to|subscribe to continue|member-only/.test(txt)&&txt.length<700;"
-            + "var isWallName=/login|signin|signup|register|paywall|regwall|auth|backdrop|overlay|modal|gate/.test(idc);"
             + "var rect=el.getBoundingClientRect();"
             + "var coversBig=(rect.width>=vw*0.65&&rect.height>=vh*0.35);"
             + "if((pos==='fixed'||pos==='sticky'||pos==='absolute')&&(isModal||(zi>=40&&(isAuth||isWallName))||(coversBig&&zi>=10&&isAuth))){"
@@ -1634,18 +1805,18 @@ public class MainActivity extends AppCompatActivity {
             + "});}catch(e){}}"
             + "sweep();"
             + "if(!window.__novaBypassObs){"
-            + "window.__novaBypassObs=new MutationObserver(sweep);"
-            + "window.__novaBypassObs.observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:['class','style']});"
-            + "setInterval(sweep,600);}"
+            + "window.__novaBypassObs=new MutationObserver(function(){if(timer)return;timer=setTimeout(function(){timer=0;sweep();},320);});"
+            + "window.__novaBypassObs.observe(document.documentElement,{childList:true,subtree:true});}"
             + "})();";
         wv.evaluateJavascript(js, null);
     }
 
     private void applyCleanReaderMode(WebView wv) {
         if (wv == null) return;
-        String bg = THEME_FROST.equals(currentTheme) ? "#FFFFFF" : "#0B1224";
-        String fg = THEME_FROST.equals(currentTheme) ? "#0F172A" : "#F8FAFC";
-        String js = "javascript:(function(){"
+        boolean light = getPalette().isLight;
+        String bg = light ? "#F7F8FA" : "#0B0C0E";
+        String fg = light ? "#111318" : "#F4F4F5";
+        String js = "(function(){"
             + "try{"
             + "var root=document.querySelector('article,main,[role=\"main\"],.post-content,.article-body')||document.body;"
             + "var title=document.title||'Reader View';"
@@ -1672,10 +1843,11 @@ public class MainActivity extends AppCompatActivity {
     }
 
     // =========================================================================
-    // RELIABLE 4-ENGINE TEMP MAIL (TEMPMAIL.LOL v2 -> MAIL.TM -> MAIL.GW -> GUERRILLA)
+    // 4-ENGINE TEMP MAIL (MINIMALIST STUDIO PALETTE + AUTO OTP COPY)
     // =========================================================================
 
     private void showTempMailDialog() {
+        StudioPalette pal = getPalette();
         Dialog dialog = new Dialog(this);
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
 
@@ -1686,15 +1858,15 @@ public class MainActivity extends AppCompatActivity {
         TextView tvProv = new TextView(this);
         String prov = prefs.getString("tm_provider_v2", "");
         tvProv.setText(prov.isEmpty() ? "DISPOSABLE ADDRESS" : "DISPOSABLE ADDRESS  •  " + prov.toUpperCase(Locale.US));
-        tvProv.setTextColor(Color.parseColor("#94A3B8"));
+        tvProv.setTextColor(pal.textMuted);
         tvProv.setTextSize(10.5f);
-        tvProv.setLetterSpacing(0.05f);
+        tvProv.setLetterSpacing(0.06f);
         addrCard.addView(tvProv);
 
         TextView tvEmail = new TextView(this);
         String savedEmail = prefs.getString("tm_addr_v2", "");
         tvEmail.setText(savedEmail.isEmpty() ? "Generating unique address..." : savedEmail);
-        tvEmail.setTextColor(Color.parseColor(getAccentHex()));
+        tvEmail.setTextColor(pal.textPrimary);
         tvEmail.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
         tvEmail.setTextSize(14.5f);
         tvEmail.setPadding(0, dp(4), 0, dp(10));
@@ -1703,7 +1875,7 @@ public class MainActivity extends AppCompatActivity {
         LinearLayout btnRow = new LinearLayout(this);
         btnRow.setOrientation(LinearLayout.HORIZONTAL);
 
-        Button btnCopy = createGlassButton("Copy Address", IC_COPY, "#0072FF", "#00C6FF", "#FFFFFF");
+        Button btnCopy = createPrimaryButton("Copy Address", IC_COPY);
         LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(0, dp(38), 1f);
         cLp.setMargins(0, 0, dp(8), 0);
         btnCopy.setOnClickListener(v -> {
@@ -1718,7 +1890,7 @@ public class MainActivity extends AppCompatActivity {
         });
         btnRow.addView(btnCopy, cLp);
 
-        Button btnNew = createGlassButton("New Email", IC_RELOAD, "#33FFFFFF", "#1AFFFFFF", "#FFFFFF");
+        Button btnNew = createSecondaryButton("New Email", IC_RELOAD);
         btnRow.addView(btnNew, new LinearLayout.LayoutParams(0, dp(38), 1f));
         addrCard.addView(btnRow);
         outer.addView(addrCard);
@@ -1728,10 +1900,10 @@ public class MainActivity extends AppCompatActivity {
         inboxHdr.setGravity(Gravity.CENTER_VERTICAL);
         inboxHdr.setPadding(dp(2), dp(2), dp(2), dp(8));
 
-        TextView tvInboxLbl = makeSectionLabel("LIVE INBOX (OTPs & LINKS)", getAccentHex());
+        TextView tvInboxLbl = makeSectionLabel("LIVE INBOX (OTPs & LINKS)");
         inboxHdr.addView(tvInboxLbl, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        Button btnRefresh = createGlassButton("Refresh", IC_RELOAD, "#2B00D2FF", "#166366F1", "#E0F2FE");
+        Button btnRefresh = createSecondaryButton("Refresh", IC_RELOAD);
         inboxHdr.addView(btnRefresh, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34)));
         outer.addView(inboxHdr);
 
@@ -1758,8 +1930,8 @@ public class MainActivity extends AppCompatActivity {
     private String httpMailApi(String urlStr, String method, String jsonBody, String bearerToken) throws Exception {
         HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
         conn.setRequestMethod(method);
-        conn.setConnectTimeout(10000);
-        conn.setReadTimeout(12000);
+        conn.setConnectTimeout(7000);
+        conn.setReadTimeout(9000);
         conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0.0.0 Mobile Safari/537.36");
         conn.setRequestProperty("Accept", "application/json");
         if (bearerToken != null && !bearerToken.isEmpty()) {
@@ -1791,8 +1963,7 @@ public class MainActivity extends AppCompatActivity {
             tvEmail.setText("Connecting to mail server...");
             inboxContainer.removeAllViews();
         });
-        new Thread(() -> {
-            // Engine 1: tempmail.lol v2
+        BG_EXECUTOR.submit(() -> {
             try {
                 String res = httpMailApi("https://api.tempmail.lol/v2/inbox/create", "POST", "{}", null);
                 JSONObject obj = new JSONObject(res);
@@ -1800,7 +1971,6 @@ public class MainActivity extends AppCompatActivity {
                 return;
             } catch (Exception ignored) {}
 
-            // Engine 2 & 3: mail.tm and mail.gw
             String[] bases = {"https://api.mail.tm", "https://api.mail.gw"};
             String[] names = {"mail.tm", "mail.gw"};
             for (int i = 0; i < bases.length; i++) {
@@ -1829,7 +1999,6 @@ public class MainActivity extends AppCompatActivity {
                 } catch (Exception ignored) {}
             }
 
-            // Engine 4: Guerrilla Mail
             try {
                 String res = httpMailApi("https://api.guerrillamail.com/ajax.php?f=get_email_address&lang=en", "GET", null, null);
                 JSONObject obj = new JSONObject(res);
@@ -1841,7 +2010,7 @@ public class MainActivity extends AppCompatActivity {
                 tvEmail.setText("Servers busy — tap New Email");
                 tvProv.setText("CONNECTION FAILED");
             });
-        }).start();
+        });
     }
 
     private void saveTempMailSession(String provider, String email, String token,
@@ -1859,6 +2028,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void fetchTempMailInbox(TextView tvEmail, TextView tvProv, LinearLayout inboxContainer) {
+        StudioPalette pal = getPalette();
         String provider = prefs.getString("tm_provider_v2", "tempmail.lol");
         String token = prefs.getString("tm_token_v2", "");
         if (token.isEmpty()) return;
@@ -1867,13 +2037,13 @@ public class MainActivity extends AppCompatActivity {
             inboxContainer.removeAllViews();
             TextView tvLoad = new TextView(this);
             tvLoad.setText("Refreshing inbox...");
-            tvLoad.setTextColor(Color.parseColor("#94A3B8"));
+            tvLoad.setTextColor(pal.textMuted);
             tvLoad.setTextSize(12.5f);
             tvLoad.setPadding(dp(6), dp(10), dp(6), dp(10));
             inboxContainer.addView(tvLoad);
         });
 
-        new Thread(() -> {
+        BG_EXECUTOR.submit(() -> {
             try {
                 final List<TempMailItem> items = new ArrayList<>();
                 if ("tempmail.lol".equals(provider)) {
@@ -1927,12 +2097,13 @@ public class MainActivity extends AppCompatActivity {
                 }
 
                 uiHandler.post(() -> {
+                    StudioPalette p = getPalette();
                     inboxContainer.removeAllViews();
                     if (items.isEmpty()) {
                         LinearLayout empty = createGlassCard();
                         TextView tvE = new TextView(this);
                         tvE.setText("Inbox is empty.\nCopy your address above, use it on a signup form, and tap Refresh to read OTPs or verification links.");
-                        tvE.setTextColor(Color.parseColor("#CBD5E1"));
+                        tvE.setTextColor(p.textSecondary);
                         tvE.setTextSize(12.2f);
                         empty.addView(tvE);
                         inboxContainer.addView(empty);
@@ -1942,14 +2113,14 @@ public class MainActivity extends AppCompatActivity {
                         LinearLayout card = createGlassCard();
                         TextView tvS = new TextView(this);
                         tvS.setText(m.subject);
-                        tvS.setTextColor(Color.parseColor("#FFFFFF"));
+                        tvS.setTextColor(p.textPrimary);
                         tvS.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
                         tvS.setTextSize(13.5f);
                         card.addView(tvS);
 
                         TextView tvF = new TextView(this);
                         tvF.setText("From: " + m.from + (m.excerpt.isEmpty() ? "" : "\n" + m.excerpt));
-                        tvF.setTextColor(Color.parseColor("#CBD5E1"));
+                        tvF.setTextColor(p.textSecondary);
                         tvF.setTextSize(11.5f);
                         tvF.setPadding(0, dp(3), 0, 0);
                         card.addView(tvF);
@@ -1960,17 +2131,18 @@ public class MainActivity extends AppCompatActivity {
                 });
             } catch (Exception e) {
                 uiHandler.post(() -> {
+                    StudioPalette p = getPalette();
                     inboxContainer.removeAllViews();
                     LinearLayout err = createGlassCard();
                     TextView tvErr = new TextView(this);
                     tvErr.setText("Session expired or server unavailable. Tap New Email to start a fresh mailbox.");
-                    tvErr.setTextColor(Color.parseColor("#FFD000"));
+                    tvErr.setTextColor(Color.parseColor(p.statusWarnHex));
                     tvErr.setTextSize(12.2f);
                     err.addView(tvErr);
                     inboxContainer.addView(err);
                 });
             }
-        }).start();
+        });
     }
 
     private String stripHtml(String rawHtml) {
@@ -1985,7 +2157,7 @@ public class MainActivity extends AppCompatActivity {
             showTempMailReaderDialog(item.subject, item.from, item.inlineBody);
             return;
         }
-        new Thread(() -> {
+        BG_EXECUTOR.submit(() -> {
             try {
                 String bodyText;
                 if ("guerrillamail".equals(provider)) {
@@ -2003,7 +2175,7 @@ public class MainActivity extends AppCompatActivity {
             } catch (Exception e) {
                 uiHandler.post(() -> Toast.makeText(this, "Could not load message body", Toast.LENGTH_SHORT).show());
             }
-        }).start();
+        });
     }
 
     private void showTempMailReaderDialog(String subject, String from, String bodyText) {
@@ -2045,10 +2217,29 @@ public class MainActivity extends AppCompatActivity {
     }
 
     // =========================================================================
-    // VIBRANT LIQUID GLASS THEMES & WALLPAPER CUSTOMIZATION
+    // MINIMALIST STUDIO THEMES & MEMORY-CACHED WALLPAPER
     // =========================================================================
 
+    private void preloadWallpaperAsync() {
+        BG_EXECUTOR.submit(() -> {
+            File wpFile = new File(getFilesDir(), "nova_home_wallpaper.b64");
+            if (wpFile.exists()) {
+                try (BufferedReader br = new BufferedReader(new FileReader(wpFile))) {
+                    cachedWallpaperB64 = br.readLine();
+                } catch (Exception ignored) {}
+            }
+            wallpaperLoaded = true;
+            if (cachedWallpaperB64 != null && !cachedWallpaperB64.isEmpty() && isOnHomePage) {
+                uiHandler.post(() -> {
+                    WebView wv = getCurrentWebView();
+                    if (wv != null && isOnHomePage) loadNovaHome(wv);
+                });
+            }
+        });
+    }
+
     private void showCustomizeThemeDialog() {
+        StudioPalette pal = getPalette();
         Dialog dialog = new Dialog(this);
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
 
@@ -2061,15 +2252,15 @@ public class MainActivity extends AppCompatActivity {
         sc.addView(body);
 
         LinearLayout themeCard = createGlassCard();
-        themeCard.addView(makeSectionLabel("VIBRANT LIQUID GLASS PALETTES", getAccentHex()));
+        themeCard.addView(makeSectionLabel("MINIMAL STUDIO PALETTES"));
 
         String[][] themes = {
-            {"Electric Sapphire", THEME_SAPPHIRE, "#0072FF", "#00C6FF", "#FFFFFF"},
-            {"AMOLED Neon", THEME_AMOLED, "#0D1117", "#000000", "#00E5FF"},
-            {"Neon Cyberpunk", THEME_CYBERPUNK, "#7B2FF7", "#F107A3", "#FFFFFF"},
-            {"Solar Sunset", THEME_SUNSET, "#FF512F", "#F09819", "#FFFFFF"},
-            {"Cyber Emerald", THEME_EMERALD, "#00B09B", "#00F5A0", "#052018"},
-            {"Crystal Frost", THEME_FROST, "#E0F2FE", "#BAE6FD", "#0F172A"}
+            {"Obsidian Matte", THEME_OBSIDIAN, "#1A1D24", "#111317", "#F4F4F5"},
+            {"AMOLED Carbon", THEME_CARBON, "#0E0F12", "#000000", "#E4E4E7"},
+            {"Nordic Slate", THEME_SLATE, "#1E293B", "#111827", "#E2E8F0"},
+            {"Warm Titanium", THEME_TITANIUM, "#272320", "#171513", "#E7E5E4"},
+            {"Forest Matte", THEME_SAGE, "#162621", "#0D1714", "#D1FAE5"},
+            {"Minimal Paper", THEME_PAPER, "#FFFFFF", "#EAECEF", "#18181B"}
         };
 
         for (int i = 0; i < themes.length; i += 2) {
@@ -2082,24 +2273,24 @@ public class MainActivity extends AppCompatActivity {
             for (int j = 0; j < 2 && (i + j) < themes.length; j++) {
                 final String label = themes[i + j][0];
                 final String key = themes[i + j][1];
-                final String c1 = themes[i + j][2];
-                final String c2 = themes[i + j][3];
-                final String txtCol = themes[i + j][4];
+                final int c1 = Color.parseColor(themes[i + j][2]);
+                final int c2 = Color.parseColor(themes[i + j][3]);
+                final int txtCol = Color.parseColor(themes[i + j][4]);
                 boolean isSel = currentTheme.equals(key);
+                int strokeCol = isSel ? Color.parseColor(pal.accentHex) : pal.cardRim;
 
-                Button btn = createGlassButton(label, isSel ? IC_CHECK : 0, c1, c2, txtCol);
+                Button btn = createStyledButton(label, isSel ? IC_CHECK : 0, c1, c2, strokeCol, txtCol);
                 LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(0, dp(42), 1f);
                 if (j == 0) bLp.setMargins(0, 0, dp(7), 0);
                 btn.setOnClickListener(v -> {
                     currentTheme = key;
-                    prefs.edit().putString("nova_theme", key).apply();
+                    prefs.edit().putString("nova_theme_v48", key).apply();
+                    iconCache.clear();
                     applyLiquidGlassTheme();
                     WebView wv = getCurrentWebView();
-                    if (wv != null && (wv.getUrl() == null || wv.getUrl().startsWith("https://nova.browser"))) {
-                        loadNovaHome(wv);
-                    }
+                    if (wv != null && isOnHomePage) loadNovaHome(wv);
                     dialog.dismiss();
-                    Toast.makeText(this, "Theme Applied: " + label, Toast.LENGTH_SHORT).show();
+                    Toast.makeText(this, "Theme: " + label, Toast.LENGTH_SHORT).show();
                 });
                 row.addView(btn, bLp);
             }
@@ -2108,16 +2299,16 @@ public class MainActivity extends AppCompatActivity {
         body.addView(themeCard);
 
         LinearLayout wpCard = createGlassCard();
-        wpCard.addView(makeSectionLabel("CUSTOM HOMEPAGE WALLPAPER", getAccentHex()));
+        wpCard.addView(makeSectionLabel("CUSTOM HOMEPAGE WALLPAPER"));
 
         TextView tvWpSub = new TextView(this);
-        tvWpSub.setText("Pick any image from your phone gallery to glow behind the frosted Liquid Glass home screen.");
-        tvWpSub.setTextColor(Color.parseColor("#CBD5E1"));
+        tvWpSub.setText("Select an image from your gallery to display softly behind the frosted start page.");
+        tvWpSub.setTextColor(pal.textSecondary);
         tvWpSub.setTextSize(12f);
         tvWpSub.setPadding(0, 0, 0, dp(10));
         wpCard.addView(tvWpSub);
 
-        Button btnPickWp = createGlassButton("Choose Image from Gallery", IC_IMAGE, "#0072FF", "#00C6FF", "#FFFFFF");
+        Button btnPickWp = createPrimaryButton("Choose Image from Gallery", IC_IMAGE);
         LinearLayout.LayoutParams pickLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(40));
         pickLp.setMargins(0, 0, 0, dp(7));
         btnPickWp.setOnClickListener(v -> {
@@ -2126,15 +2317,16 @@ public class MainActivity extends AppCompatActivity {
         });
         wpCard.addView(btnPickWp, pickLp);
 
-        Button btnClearWp = createGlassButton("Reset Wallpaper", IC_TRASH, "#33EF4444", "#1AEF4444", "#FCA5A5");
+        Button btnClearWp = createDangerButton("Reset Wallpaper", IC_TRASH);
         btnClearWp.setOnClickListener(v -> {
-            File wpFile = new File(getFilesDir(), "nova_home_wallpaper.b64");
-            if (wpFile.exists()) wpFile.delete();
+            cachedWallpaperB64 = null;
+            BG_EXECUTOR.submit(() -> {
+                File wpFile = new File(getFilesDir(), "nova_home_wallpaper.b64");
+                if (wpFile.exists()) wpFile.delete();
+            });
             Toast.makeText(this, "Wallpaper reset", Toast.LENGTH_SHORT).show();
             WebView wv = getCurrentWebView();
-            if (wv != null && (wv.getUrl() == null || wv.getUrl().startsWith("https://nova.browser"))) {
-                loadNovaHome(wv);
-            }
+            if (wv != null && isOnHomePage) loadNovaHome(wv);
             dialog.dismiss();
         });
         wpCard.addView(btnClearWp, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(38)));
@@ -2145,7 +2337,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void saveCustomWallpaperFromUri(Uri uri) {
-        new Thread(() -> {
+        BG_EXECUTOR.submit(() -> {
             Bitmap raw = null;
             Bitmap scaled = null;
             try (InputStream in = getContentResolver().openInputStream(uri)) {
@@ -2160,6 +2352,8 @@ public class MainActivity extends AppCompatActivity {
                 ByteArrayOutputStream baos = new ByteArrayOutputStream();
                 scaled.compress(Bitmap.CompressFormat.JPEG, 72, baos);
                 String b64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP);
+                cachedWallpaperB64 = b64;
+                wallpaperLoaded = true;
 
                 File wpFile = new File(getFilesDir(), "nova_home_wallpaper.b64");
                 try (FileWriter fw = new FileWriter(wpFile)) {
@@ -2168,122 +2362,101 @@ public class MainActivity extends AppCompatActivity {
                 uiHandler.post(() -> {
                     Toast.makeText(this, "Custom wallpaper applied", Toast.LENGTH_SHORT).show();
                     WebView wv = getCurrentWebView();
-                    if (wv != null && (wv.getUrl() == null || wv.getUrl().startsWith("https://nova.browser"))) {
-                        loadNovaHome(wv);
-                    }
+                    if (wv != null && isOnHomePage) loadNovaHome(wv);
                 });
             } catch (Exception e) {
                 uiHandler.post(() -> Toast.makeText(this, "Could not load image", Toast.LENGTH_SHORT).show());
             } finally {
                 if (scaled != null && scaled != raw) scaled.recycle();
                 if (raw != null) raw.recycle();
-                System.gc();
             }
-        }).start();
-    }
-
-    private String readCustomWallpaperBase64() {
-        File wpFile = new File(getFilesDir(), "nova_home_wallpaper.b64");
-        if (!wpFile.exists()) return null;
-        try (BufferedReader br = new BufferedReader(new FileReader(wpFile))) {
-            return br.readLine();
-        } catch (Exception e) {
-            return null;
-        }
+        });
     }
 
     // =========================================================================
-    // LIQUID GLASS HOMEPAGE WITH REAL DRAWN INLINE SVG BRAND LOGOS (ZERO EMOJIS)
+    // MINIMALIST PROFESSIONAL HOMEPAGE (EXACT LAYOUT, LIVE RULE COUNTERS)
     // =========================================================================
+
+    private static final String SVG_GOOGLE = "<svg viewBox='0 0 24 24' width='22' height='22'><path fill='#4285F4' d='M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z'/><path fill='#34A853' d='M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z'/><path fill='#FBBC05' d='M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l3.66-2.84z'/><path fill='#EA4335' d='M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z'/></svg>";
+    private static final String SVG_YOUTUBE = "<svg viewBox='0 0 24 24' width='22' height='22'><rect x='2' y='5' width='20' height='14' rx='4' fill='#E11D48'/><polygon points='10,8.5 16,12 10,15.5' fill='#FFFFFF'/></svg>";
+    private static final String SVG_SPOTIFY = "<svg viewBox='0 0 24 24' width='22' height='22'><circle cx='12' cy='12' r='10' fill='#10B981'/><path fill='none' stroke='#04140A' stroke-width='1.9' stroke-linecap='round' d='M7 9.6c3.5-1 7.5-.7 10.3.9M7.8 12.8c2.9-.8 6.2-.5 8.6.8M8.7 15.8c2.3-.6 4.8-.4 6.7.6'/></svg>";
+    private static final String SVG_AI = "<svg viewBox='0 0 24 24' width='22' height='22' fill='none' stroke='#34D399' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'><circle cx='12' cy='12' r='3.2'/><path d='M12 2.8v3.4M12 17.8v3.4M4.1 7.4l2.9 1.7M17 14.9l2.9 1.7M4.1 16.6L7 14.9M17 9.1l2.9-1.7'/></svg>";
+    private static final String SVG_REDDIT = "<svg viewBox='0 0 24 24' width='22' height='22'><circle cx='12' cy='12' r='10' fill='#EA580C'/><circle cx='9.2' cy='12.5' r='1.3' fill='#FFFFFF'/><circle cx='14.8' cy='12.5' r='1.3' fill='#FFFFFF'/><path fill='none' stroke='#FFFFFF' stroke-width='1.6' stroke-linecap='round' d='M9 15.8c1.8 1.2 4.2 1.2 6 0M12 8.5l1.2-3.2 2.6.6'/><circle cx='16.5' cy='6.1' r='1.1' fill='#FFFFFF'/></svg>";
+    private static final String SVG_SPEED = "<svg viewBox='0 0 24 24' width='22' height='22' fill='none' stroke='#D97706' stroke-width='1.9' stroke-linecap='round'><path d='M4.5 17.5A9 9 0 1 1 19.5 17.5'/><line x1='12' y1='13' x2='16.5' y2='8.5'/><circle cx='12' cy='13' r='1.6' fill='#D97706'/></svg>";
 
     private void loadNovaHome(WebView webView) {
-        int rulesCount = adHostHashes.length + trackerHostHashes.length;
-        String accent = getAccentHex();
-        String accent2 = getSecondaryAccentHex();
-        boolean isLight = THEME_FROST.equals(currentTheme);
+        isOnHomePage = true;
+        StudioPalette pal = getPalette();
+        int rulesCount = getTotalActiveRulesCount();
+        String formattedRules = String.format(Locale.US, "%,d", rulesCount);
 
-        String customWpB64 = readCustomWallpaperBase64();
-        String bgCss;
-        if (customWpB64 != null && !customWpB64.isEmpty()) {
-            bgCss = "linear-gradient(rgba(5,10,22,0.48),rgba(5,10,22,0.68)),url('data:image/jpeg;base64," + customWpB64 + "') center/cover no-repeat fixed";
-        } else if (THEME_AMOLED.equals(currentTheme)) {
-            bgCss = "#000000";
-        } else if (THEME_CYBERPUNK.equals(currentTheme)) {
-            bgCss = "radial-gradient(circle at 18% 12%, #6D28D9 0%, #26074F 48%, #0E021F 100%)";
-        } else if (THEME_SUNSET.equals(currentTheme)) {
-            bgCss = "radial-gradient(circle at 18% 12%, #C2410C 0%, #431407 48%, #160502 100%)";
-        } else if (THEME_EMERALD.equals(currentTheme)) {
-            bgCss = "radial-gradient(circle at 18% 12%, #059669 0%, #042F25 48%, #01140F 100%)";
-        } else if (isLight) {
-            bgCss = "radial-gradient(circle at 20% 15%, #BAE6FD 0%, #E0F2FE 55%, #F0F9FF 100%)";
-        } else {
-            bgCss = "radial-gradient(circle at 18% 12%, #1D4ED8 0%, #0B1F54 48%, #050C24 100%)";
-        }
+        String customWpB64 = wallpaperLoaded ? cachedWallpaperB64 : null;
+        String bgCss = (customWpB64 != null && !customWpB64.isEmpty())
+                ? "linear-gradient(rgba(9,10,12,0.58),rgba(9,10,12,0.74)),url('data:image/jpeg;base64," + customWpB64 + "') center/cover no-repeat fixed"
+                : pal.homeBgCss;
 
-        boolean darkText = isLight && customWpB64 == null;
-        String glass = darkText ? "rgba(255,255,255,0.74)" : "rgba(255,255,255,0.10)";
-        String border = darkText ? "rgba(0,102,255,0.26)" : "rgba(255,255,255,0.22)";
-        String text = darkText ? "#0F172A" : "#FFFFFF";
-        String sub = darkText ? "#475569" : "#CBD5E1";
+        boolean darkText = pal.isLight && customWpB64 == null;
+        String glass = darkText ? pal.homeGlassCss : "rgba(255,255,255,0.055)";
+        String border = darkText ? pal.homeBorderCss : "rgba(255,255,255,0.11)";
+        String text = darkText ? "#111318" : "#F4F4F5";
+        String sub = darkText ? "#52525B" : "#A1A1AA";
+        String muted = darkText ? "#71717A" : "#71717A";
+        String accent = darkText ? "#18181B" : pal.accentHex;
+        String accent2 = darkText ? "#52525B" : pal.accentSecondaryHex;
+        String goBg = darkText ? "#18181B" : pal.accentHex;
+        String goFg = darkText ? "#FFFFFF" : pal.accentOnTextHex;
 
-        // Real Crisp Inline SVG Logos for Shortcuts & Quick Actions
-        String svgGoogle = "<svg viewBox='0 0 24 24' width='24' height='24'><path fill='#4285F4' d='M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z'/><path fill='#34A853' d='M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z'/><path fill='#FBBC05' d='M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l3.66-2.84z'/><path fill='#EA4335' d='M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z'/></svg>";
-        String svgYoutube = "<svg viewBox='0 0 24 24' width='24' height='24'><rect x='2' y='5' width='20' height='14' rx='4' fill='#FF1E1E'/><polygon points='10,8.5 16,12 10,15.5' fill='#FFFFFF'/></svg>";
-        String svgSpotify = "<svg viewBox='0 0 24 24' width='24' height='24'><circle cx='12' cy='12' r='10' fill='#1DB954'/><path fill='none' stroke='#04140A' stroke-width='1.9' stroke-linecap='round' d='M7 9.6c3.5-1 7.5-.7 10.3.9M7.8 12.8c2.9-.8 6.2-.5 8.6.8M8.7 15.8c2.3-.6 4.8-.4 6.7.6'/></svg>";
-        String svgShield = "<svg viewBox='0 0 24 24' width='24' height='24' fill='none' stroke='" + accent + "' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><path d='M12 3l8 3.5v5.5c0 4.8-3.4 8.4-8 9.8-4.6-1.4-8-5-8-9.8V6.5L12 3z'/><path d='M8.5 12.2l2.4 2.4 4.6-4.8'/></svg>";
-        String svgGithub = "<svg viewBox='0 0 24 24' width='24' height='24' fill='" + text + "'><path d='M12 2C6.48 2 2 6.58 2 12.26c0 4.53 2.87 8.37 6.84 9.73.5.09.68-.22.68-.49 0-.24-.01-.88-.01-1.73-2.78.62-3.37-1.37-3.37-1.37-.45-1.18-1.11-1.5-1.11-1.5-.91-.64.07-.63.07-.63 1 .07 1.53 1.06 1.53 1.06.9 1.57 2.35 1.12 2.92.85.09-.66.35-1.12.63-1.38-2.22-.26-4.56-1.14-4.56-5.08 0-1.12.39-2.04 1.03-2.76-.1-.26-.45-1.3.1-2.71 0 0 .84-.28 2.75 1.05A9.35 9.35 0 0 1 12 6.84c.85 0 1.71.12 2.51.35 1.91-1.33 2.75-1.05 2.75-1.05.55 1.41.2 2.45.1 2.71.64.72 1.03 1.64 1.03 2.76 0 3.95-2.34 4.82-4.57 5.07.36.32.68.94.68 1.9 0 1.37-.01 2.48-.01 2.82 0 .27.18.59.69.49A10.22 10.22 0 0 0 22 12.26C22 6.58 17.52 2 12 2z'/></svg>";
-        String svgAi = "<svg viewBox='0 0 24 24' width='24' height='24' fill='none' stroke='#10B981' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'><circle cx='12' cy='12' r='3.2'/><path d='M12 2.8v3.4M12 17.8v3.4M4.1 7.4l2.9 1.7M17 14.9l2.9 1.7M4.1 16.6L7 14.9M17 9.1l2.9-1.7'/></svg>";
-        String svgReddit = "<svg viewBox='0 0 24 24' width='24' height='24'><circle cx='12' cy='12' r='10' fill='#FF4500'/><circle cx='9.2' cy='12.5' r='1.3' fill='#FFFFFF'/><circle cx='14.8' cy='12.5' r='1.3' fill='#FFFFFF'/><path fill='none' stroke='#FFFFFF' stroke-width='1.6' stroke-linecap='round' d='M9 15.8c1.8 1.2 4.2 1.2 6 0M12 8.5l1.2-3.2 2.6.6'/><circle cx='16.5' cy='6.1' r='1.1' fill='#FFFFFF'/></svg>";
-        String svgSpeed = "<svg viewBox='0 0 24 24' width='24' height='24' fill='none' stroke='#F59E0B' stroke-width='2' stroke-linecap='round'><path d='M4.5 17.5A9 9 0 1 1 19.5 17.5'/><line x1='12' y1='13' x2='16.5' y2='8.5'/><circle cx='12' cy='13' r='1.6' fill='#F59E0B'/></svg>";
-        String svgPalette = "<svg viewBox='0 0 24 24' width='16' height='16' fill='none' stroke='" + accent + "' stroke-width='2'><circle cx='12' cy='12' r='9'/><circle cx='9' cy='9.5' r='1.2' fill='" + accent + "'/><circle cx='15' cy='9.5' r='1.2' fill='" + accent + "'/><circle cx='9.5' cy='14.5' r='1.2' fill='" + accent + "'/></svg>";
-        String svgMail = "<svg viewBox='0 0 24 24' width='16' height='16' fill='none' stroke='" + accent + "' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><rect x='3' y='5' width='18' height='14' rx='2'/><path d='M3.5 6.5l8.5 6.5 8.5-6.5'/></svg>";
+        String svgShield = "<svg viewBox='0 0 24 24' width='22' height='22' fill='none' stroke='" + accent + "' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'><path d='M12 3l8 3.5v5.5c0 4.8-3.4 8.4-8 9.8-4.6-1.4-8-5-8-9.8V6.5L12 3z'/><path d='M8.5 12.2l2.4 2.4 4.6-4.8'/></svg>";
+        String svgGithub = "<svg viewBox='0 0 24 24' width='22' height='22' fill='" + text + "'><path d='M12 2C6.48 2 2 6.58 2 12.26c0 4.53 2.87 8.37 6.84 9.73.5.09.68-.22.68-.49 0-.24-.01-.88-.01-1.73-2.78.62-3.37-1.37-3.37-1.37-.45-1.18-1.11-1.5-1.11-1.5-.91-.64.07-.63.07-.63 1 .07 1.53 1.06 1.53 1.06.9 1.57 2.35 1.12 2.92.85.09-.66.35-1.12.63-1.38-2.22-.26-4.56-1.14-4.56-5.08 0-1.12.39-2.04 1.03-2.76-.1-.26-.45-1.3.1-2.71 0 0 .84-.28 2.75 1.05A9.35 9.35 0 0 1 12 6.84c.85 0 1.71.12 2.51.35 1.91-1.33 2.75-1.05 2.75-1.05.55 1.41.2 2.45.1 2.71.64.72 1.03 1.64 1.03 2.76 0 3.95-2.34 4.82-4.57 5.07.36.32.68.94.68 1.9 0 1.37-.01 2.48-.01 2.82 0 .27.18.59.69.49A10.22 10.22 0 0 0 22 12.26C22 6.58 17.52 2 12 2z'/></svg>";
+        String svgPalette = "<svg viewBox='0 0 24 24' width='16' height='16' fill='none' stroke='" + sub + "' stroke-width='1.9'><circle cx='12' cy='12' r='9'/><circle cx='9' cy='9.5' r='1.2' fill='" + sub + "'/><circle cx='15' cy='9.5' r='1.2' fill='" + sub + "'/><circle cx='9.5' cy='14.5' r='1.2' fill='" + sub + "'/></svg>";
+        String svgMail = "<svg viewBox='0 0 24 24' width='16' height='16' fill='none' stroke='" + sub + "' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'><rect x='3' y='5' width='18' height='14' rx='2'/><path d='M3.5 6.5l8.5 6.5 8.5-6.5'/></svg>";
 
-        String html = "<!DOCTYPE html><html><head><meta name='viewport' content='width=device-width, initial-scale=1.0'>"
-            + "<style>"
-            + "*{box-sizing:border-box;-webkit-tap-highlight-color:transparent;}"
-            + "body{margin:0;min-height:100vh;padding:26px 14px 28px;font-family:-apple-system,Roboto,sans-serif;background:" + bgCss + ";color:" + text + ";text-align:center;}"
-            + ".logo{font-size:32px;font-weight:900;letter-spacing:3px;background:linear-gradient(120deg," + accent + "," + accent2 + ");-webkit-background-clip:text;-webkit-text-fill-color:transparent;margin-top:6px;}"
-            + ".tag{font-size:11.5px;color:" + sub + ";margin:5px 0 20px;letter-spacing:0.4px;}"
-            + ".glass{background:" + glass + ";backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);border:1px solid " + border + ";box-shadow:0 8px 28px rgba(0,0,0,0.28);}"
-            + ".search-box{display:flex;align-items:center;border-radius:24px;padding:5px 10px;margin:0 auto 18px;max-width:480px;}"
-            + ".search-box input{flex:1;background:transparent;border:none;color:" + text + ";font-size:14.5px;outline:none;padding:8px 8px;}"
-            + ".search-box button{background:linear-gradient(135deg," + accent + "," + accent2 + ");color:#FFFFFF;border:none;border-radius:16px;padding:8px 18px;font-weight:700;font-size:13px;}"
-            + ".stats{display:flex;justify-content:space-around;border-radius:18px;padding:12px 6px;margin:0 auto 18px;max-width:480px;}"
-            + ".stat-num{font-size:16px;font-weight:800;color:" + accent + ";}"
-            + ".stat-lbl{font-size:10px;color:" + sub + ";margin-top:3px;}"
-            + ".grid{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;max-width:480px;margin:0 auto 20px;}"
-            + ".tile{padding:13px 6px;border-radius:16px;text-decoration:none;color:" + text + ";font-size:11.5px;font-weight:600;display:flex;flex-direction:column;align-items:center;gap:7px;}"
-            + ".quick-row{display:flex;gap:10px;max-width:480px;margin:0 auto;}"
-            + ".qbtn{flex:1;padding:11px 10px;border-radius:16px;color:" + text + ";font-size:12.5px;font-weight:600;border:none;display:flex;align-items:center;justify-content:center;gap:7px;}"
-            + "</style></head><body>"
-            + "<div class='logo'>NOVA BROWSER</div>"
-            + "<div class='tag'>Shield v5 &bull; " + String.format(Locale.US, "%,d", rulesCount) + " Filter Rules &bull; 4x Turbo Engine</div>"
-            + "<form class='search-box glass' onsubmit=\"var q=document.getElementById('q').value.trim();if(q){window.location.href='" + searchEngineUrl + "'+encodeURIComponent(q);}return false;\">"
-            + "<input id='q' type='text' placeholder='Search with " + searchEngineName + " or enter URL...'/>"
-            + "<button type='submit'>GO</button></form>"
-            + "<div class='stats glass' onclick='window.NovaShield.openShieldPage()'>"
-            + "<div><div class='stat-num'>" + sessionBlockedCount + "</div><div class='stat-lbl'>Session Blocked</div></div>"
-            + "<div><div class='stat-num'>" + (adsBlockedCount + trackersBlockedCount) + "</div><div class='stat-lbl'>Total Blocked</div></div>"
-            + "<div><div class='stat-num'>" + String.format(Locale.US, "%,d", rulesCount) + "</div><div class='stat-lbl'>Active Rules</div></div>"
-            + "<div><div class='stat-num'>" + getRamUsageMb() + "</div><div class='stat-lbl'>Heap Used</div></div>"
-            + "</div>"
-            + "<div class='grid'>"
-            + "<a class='tile glass' href='https://www.google.com'>" + svgGoogle + "Google</a>"
-            + "<a class='tile glass' href='https://m.youtube.com'>" + svgYoutube + "YouTube</a>"
-            + "<a class='tile glass' href='https://open.spotify.com'>" + svgSpotify + "Spotify</a>"
-            + "<a class='tile glass' href='https://adblock.turtlecute.org'>" + svgShield + "AdTest</a>"
-            + "<a class='tile glass' href='https://github.com/shahalamlaskarofficial'>" + svgGithub + "GitHub</a>"
-            + "<a class='tile glass' href='https://chatgpt.com'>" + svgAi + "ChatGPT</a>"
-            + "<a class='tile glass' href='https://www.reddit.com'>" + svgReddit + "Reddit</a>"
-            + "<a class='tile glass' href='https://fast.com'>" + svgSpeed + "Speed</a>"
-            + "</div>"
-            + "<div class='quick-row'>"
-            + "<button class='qbtn glass' onclick='window.NovaShield.openCustomizePage()'>" + svgPalette + "Themes &amp; Wallpaper</button>"
-            + "<button class='qbtn glass' onclick='window.NovaShield.openTempMailPage()'>" + svgMail + "Temp Mail</button>"
-            + "</div>"
-            + "</body></html>";
+        StringBuilder html = new StringBuilder(3400);
+        html.append("<!DOCTYPE html><html><head><meta name='viewport' content='width=device-width, initial-scale=1.0'>")
+            .append("<style>*{box-sizing:border-box;-webkit-tap-highlight-color:transparent;}")
+            .append("body{margin:0;min-height:100vh;padding:28px 14px 28px;font-family:-apple-system,Roboto,sans-serif;background:").append(bgCss).append(";color:").append(text).append(";text-align:center;}")
+            .append(".logo{font-size:28px;font-weight:800;letter-spacing:4.5px;background:linear-gradient(135deg,").append(accent).append(",").append(accent2).append(");-webkit-background-clip:text;-webkit-text-fill-color:transparent;margin-top:6px;}")
+            .append(".tag{font-size:11.5px;color:").append(sub).append(";margin:6px 0 22px;letter-spacing:0.35px;}")
+            .append(".glass{background:").append(glass).append(";border:1px solid ").append(border).append(";box-shadow:0 4px 18px rgba(0,0,0,0.16);}")
+            .append(".search-box{display:flex;align-items:center;border-radius:22px;padding:5px 7px 5px 12px;margin:0 auto 18px;max-width:480px;}")
+            .append(".search-box input{flex:1;background:transparent;border:none;color:").append(text).append(";font-size:14.5px;outline:none;padding:8px 6px;}")
+            .append(".search-box input::placeholder{color:").append(muted).append(";}")
+            .append(".search-box button{background:").append(goBg).append(";color:").append(goFg).append(";border:none;border-radius:16px;padding:8px 18px;font-weight:700;font-size:12.5px;letter-spacing:0.4px;}")
+            .append(".stats{display:flex;justify-content:space-around;border-radius:18px;padding:13px 6px;margin:0 auto 18px;max-width:480px;}")
+            .append(".stat-num{font-size:15.5px;font-weight:700;color:").append(text).append(";}")
+            .append(".stat-lbl{font-size:10px;color:").append(sub).append(";margin-top:3px;}")
+            .append(".grid{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;max-width:480px;margin:0 auto 20px;}")
+            .append(".tile{padding:14px 6px;border-radius:16px;text-decoration:none;color:").append(text).append(";font-size:11.5px;font-weight:500;display:flex;flex-direction:column;align-items:center;gap:8px;}")
+            .append(".quick-row{display:flex;gap:10px;max-width:480px;margin:0 auto;}")
+            .append(".qbtn{flex:1;padding:12px 10px;border-radius:16px;color:").append(text).append(";font-size:12.5px;font-weight:500;border:none;display:flex;align-items:center;justify-content:center;gap:8px;}")
+            .append("</style></head><body>")
+            .append("<div class='logo'>NOVA BROWSER</div>")
+            .append("<div class='tag'>Shield v5 &bull; <span id='nova-tag-rules'>").append(formattedRules).append("</span> Filter Rules &bull; 4x Turbo Engine</div>")
+            .append("<form class='search-box glass' onsubmit=\"var q=document.getElementById('q').value.trim();if(q){window.location.href='").append(searchEngineUrl).append("'+encodeURIComponent(q);}return false;\">")
+            .append("<input id='q' type='text' placeholder='Search with ").append(searchEngineName).append(" or enter URL...'/>")
+            .append("<button type='submit'>GO</button></form>")
+            .append("<div class='stats glass' onclick='window.NovaShield.openShieldPage()'>")
+            .append("<div><div class='stat-num' id='nova-stat-session'>").append(sessionBlockedCount).append("</div><div class='stat-lbl'>Session Blocked</div></div>")
+            .append("<div><div class='stat-num' id='nova-stat-total'>").append(adsBlockedCount + trackersBlockedCount).append("</div><div class='stat-lbl'>Total Blocked</div></div>")
+            .append("<div><div class='stat-num' id='nova-stat-rules'>").append(formattedRules).append("</div><div class='stat-lbl'>Active Rules</div></div>")
+            .append("<div><div class='stat-num' id='nova-stat-ram'>").append(getRamUsageMb()).append("</div><div class='stat-lbl'>Heap Used</div></div>")
+            .append("</div>")
+            .append("<div class='grid'>")
+            .append("<a class='tile glass' href='https://www.google.com'>").append(SVG_GOOGLE).append("Google</a>")
+            .append("<a class='tile glass' href='https://m.youtube.com'>").append(SVG_YOUTUBE).append("YouTube</a>")
+            .append("<a class='tile glass' href='https://open.spotify.com'>").append(SVG_SPOTIFY).append("Spotify</a>")
+            .append("<a class='tile glass' href='https://adblock.turtlecute.org'>").append(svgShield).append("AdTest</a>")
+            .append("<a class='tile glass' href='https://github.com/shahalamlaskarofficial'>").append(svgGithub).append("GitHub</a>")
+            .append("<a class='tile glass' href='https://chatgpt.com'>").append(SVG_AI).append("ChatGPT</a>")
+            .append("<a class='tile glass' href='https://www.reddit.com'>").append(SVG_REDDIT).append("Reddit</a>")
+            .append("<a class='tile glass' href='https://fast.com'>").append(SVG_SPEED).append("Speed</a>")
+            .append("</div>")
+            .append("<div class='quick-row'>")
+            .append("<button class='qbtn glass' onclick='window.NovaShield.openCustomizePage()'>").append(svgPalette).append("Themes &amp; Wallpaper</button>")
+            .append("<button class='qbtn glass' onclick='window.NovaShield.openTempMailPage()'>").append(svgMail).append("Temp Mail</button>")
+            .append("</div></body></html>");
 
-        webView.loadDataWithBaseURL("https://nova.browser", html, "text/html", "UTF-8", null);
+        webView.loadDataWithBaseURL("https://nova.browser", html.toString(), "text/html", "UTF-8", null);
         etUrl.setText("");
         etUrl.setHint("Search " + searchEngineName + " or enter URL...");
         pageBlockedCount = 0;
@@ -2322,6 +2495,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void showImageLongPressDialog(WebView wv, String imgUrl) {
+        StudioPalette pal = getPalette();
         Dialog dialog = new Dialog(this);
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
 
@@ -2330,7 +2504,7 @@ public class MainActivity extends AppCompatActivity {
 
         TextView tvUrl = new TextView(this);
         tvUrl.setText(imgUrl);
-        tvUrl.setTextColor(Color.parseColor("#94A3B8"));
+        tvUrl.setTextColor(pal.textMuted);
         tvUrl.setTextSize(11.5f);
         tvUrl.setSingleLine(true);
         tvUrl.setEllipsize(TextUtils.TruncateAt.MIDDLE);
@@ -2340,7 +2514,7 @@ public class MainActivity extends AppCompatActivity {
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(40));
         lp.setMargins(0, 0, 0, dp(7));
 
-        Button btnDl = createGlassButton("Download Image", IC_DOWNLOAD, "#0072FF", "#00C6FF", "#FFFFFF");
+        Button btnDl = createPrimaryButton("Download Image", IC_DOWNLOAD);
         btnDl.setOnClickListener(v -> {
             dialog.dismiss();
             String guessed = URLUtil.guessFileName(imgUrl, null, "image/jpeg");
@@ -2357,11 +2531,11 @@ public class MainActivity extends AppCompatActivity {
         });
         outer.addView(btnDl, lp);
 
-        Button btnOpen = createGlassButton("Open in New Tab", IC_PLUS, "#2BFFFFFF", "#12FFFFFF", "#FFFFFF");
+        Button btnOpen = createSecondaryButton("Open in New Tab", IC_PLUS);
         btnOpen.setOnClickListener(v -> { dialog.dismiss(); createNewTab(imgUrl); });
         outer.addView(btnOpen, lp);
 
-        Button btnCopy = createGlassButton("Copy Image Link", IC_COPY, "#2BFFFFFF", "#12FFFFFF", "#FFFFFF");
+        Button btnCopy = createSecondaryButton("Copy Image Link", IC_COPY);
         btnCopy.setOnClickListener(v -> {
             dialog.dismiss();
             ClipboardManager cb = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
@@ -2376,19 +2550,19 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private boolean isStreamingWebpageUrl(String url) {
-        String lower = url.toLowerCase(Locale.US);
-        return lower.contains("youtube.com/watch")
-                || lower.contains("youtu.be/")
-                || lower.contains("youtube.com/shorts/")
-                || lower.contains("open.spotify.com/");
+        return containsIgnoreCase(url, "youtube.com/watch")
+                || containsIgnoreCase(url, "youtu.be/")
+                || containsIgnoreCase(url, "youtube.com/shorts/")
+                || containsIgnoreCase(url, "open.spotify.com/");
     }
 
     // =========================================================================
-    // LIQUID GLASS 4x TURBO DOWNLOAD MANAGER (ZERO EMOJIS, DRAWN ICONS)
+    // 4x TURBO DOWNLOAD MANAGER (MINIMALIST STUDIO COLORS)
     // =========================================================================
 
     private void promptNewTurboDownload(String url, String suggestedName, long contentLength, String cookie, String referer) {
-        boolean isHttps = url.toLowerCase(Locale.US).startsWith("https://");
+        StudioPalette pal = getPalette();
+        boolean isHttps = url.regionMatches(true, 0, "https://", 0, 8);
         String sizeText = contentLength > 0 ? DownloadService.formatBytes(contentLength) : "Auto-detect on start";
 
         Dialog dialog = new Dialog(this);
@@ -2399,7 +2573,7 @@ public class MainActivity extends AppCompatActivity {
 
         TextView tvSec = new TextView(this);
         tvSec.setText((isHttps ? "HTTPS Encrypted" : "HTTP Stream") + "  •  " + sizeText + "\nForeground Service  •  Saves to Downloads/NOVA Browser");
-        tvSec.setTextColor(Color.parseColor(isHttps ? "#00F5A0" : "#FFD000"));
+        tvSec.setTextColor(Color.parseColor(isHttps ? pal.statusSuccessHex : pal.statusWarnHex));
         tvSec.setTextSize(11.8f);
         tvSec.setPadding(dp(2), 0, dp(2), dp(10));
         outer.addView(tvSec);
@@ -2407,19 +2581,15 @@ public class MainActivity extends AppCompatActivity {
         EditText etName = new EditText(this);
         etName.setText(suggestedName);
         etName.setHint("File name...");
-        etName.setTextColor(Color.parseColor("#FFFFFF"));
-        etName.setHintTextColor(Color.parseColor("#64748B"));
-        etName.setBackground(makeGlassDrawable(
-                Color.parseColor("#AA060D1E"),
-                Color.parseColor("#AA122140"),
-                Color.parseColor("#6600D2FF"),
-                12, 1));
+        etName.setTextColor(pal.textPrimary);
+        etName.setHintTextColor(pal.textMuted);
+        etName.setBackground(makeGlassDrawable(pal.inputTop, pal.inputBot, pal.inputRim, 12, 1));
         etName.setPadding(dp(12), dp(9), dp(12), dp(9));
         etName.setSingleLine(true);
         etName.setTextSize(13.5f);
         outer.addView(etName);
 
-        Button btnStart = createGlassButton("Start 4x Turbo Download", IC_DOWNLOAD, "#0072FF", "#00C6FF", "#FFFFFF");
+        Button btnStart = createPrimaryButton("Start 4x Turbo Download", IC_DOWNLOAD);
         LinearLayout.LayoutParams startLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(42));
         startLp.setMargins(0, dp(12), 0, 0);
         btnStart.setOnClickListener(v -> {
@@ -2436,6 +2606,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void showTurboDownloadManager() {
+        StudioPalette pal = getPalette();
         Dialog dialog = new Dialog(this);
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
 
@@ -2451,24 +2622,20 @@ public class MainActivity extends AppCompatActivity {
         LinearLayout statsCard = createGlassCard();
         long freeSpaceMb = DownloadService.getStagingDir(this).getFreeSpace() / (1024 * 1024);
         TextView tvEngine = new TextView(this);
-        tvEngine.setText("4x Parallel 128 KB Foreground Engine  •  Supports Images, Blob & Direct Files\nFree Space: " + freeSpaceMb + " MB  •  Folder: Downloads/NOVA Browser");
-        tvEngine.setTextColor(Color.parseColor(getAccentHex()));
+        tvEngine.setText("4x Parallel 128 KB Foreground Engine  •  Images, Blob & Direct Files\nFree Space: " + freeSpaceMb + " MB  •  Folder: Downloads/NOVA Browser");
+        tvEngine.setTextColor(pal.textSecondary);
         tvEngine.setTextSize(11.5f);
         statsCard.addView(tvEngine);
         stackContainer.addView(statsCard);
 
         LinearLayout linkCard = createGlassCard();
-        linkCard.addView(makeSectionLabel("DIRECT LINK DOWNLOAD", getAccentHex()));
+        linkCard.addView(makeSectionLabel("DIRECT LINK DOWNLOAD"));
 
         EditText etDirectUrl = new EditText(this);
         etDirectUrl.setHint("Paste direct link (.jpg, .png, .mp4, .apk, .zip, .pdf)...");
-        etDirectUrl.setTextColor(Color.parseColor("#FFFFFF"));
-        etDirectUrl.setHintTextColor(Color.parseColor("#94A3B8"));
-        etDirectUrl.setBackground(makeGlassDrawable(
-                Color.parseColor("#AA060D1E"),
-                Color.parseColor("#AA0E1B36"),
-                Color.parseColor("#5500D2FF"),
-                12, 1));
+        etDirectUrl.setTextColor(pal.textPrimary);
+        etDirectUrl.setHintTextColor(pal.textMuted);
+        etDirectUrl.setBackground(makeGlassDrawable(pal.inputTop, pal.inputBot, pal.inputRim, 12, 1));
         etDirectUrl.setPadding(dp(12), dp(9), dp(12), dp(9));
         etDirectUrl.setSingleLine(true);
         etDirectUrl.setTextSize(13f);
@@ -2479,12 +2646,12 @@ public class MainActivity extends AppCompatActivity {
         LinearLayout linkBtnRow = new LinearLayout(this);
         linkBtnRow.setOrientation(LinearLayout.HORIZONTAL);
 
-        Button btnPaste = createGlassButton("Paste Link", IC_COPY, "#33FFFFFF", "#1AFFFFFF", "#FFFFFF");
+        Button btnPaste = createSecondaryButton("Paste Link", IC_COPY);
         LinearLayout.LayoutParams pasteLp = new LinearLayout.LayoutParams(0, dp(38), 1f);
         pasteLp.setMargins(0, 0, dp(8), 0);
         linkBtnRow.addView(btnPaste, pasteLp);
 
-        Button btnDirectGo = createGlassButton("Download", IC_DOWNLOAD, "#0072FF", "#00C6FF", "#FFFFFF");
+        Button btnDirectGo = createPrimaryButton("Download", IC_DOWNLOAD);
         linkBtnRow.addView(btnDirectGo, new LinearLayout.LayoutParams(0, dp(38), 1f));
         linkCard.addView(linkBtnRow);
         stackContainer.addView(linkCard);
@@ -2505,10 +2672,10 @@ public class MainActivity extends AppCompatActivity {
         queueSectionHeader.setGravity(Gravity.CENTER_VERTICAL);
         queueSectionHeader.setPadding(dp(2), dp(4), dp(2), dp(6));
 
-        TextView tvQueueTitle = makeSectionLabel("ACTIVE & RECENT QUEUE", getAccentHex());
+        TextView tvQueueTitle = makeSectionLabel("ACTIVE & RECENT QUEUE");
         queueSectionHeader.addView(tvQueueTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        Button btnClearDone = createGlassButton("Clear Done", IC_TRASH, "#26FFFFFF", "#12FFFFFF", "#CBD5E1");
+        Button btnClearDone = createSecondaryButton("Clear Done", IC_TRASH);
         queueSectionHeader.addView(btnClearDone, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(32)));
         stackContainer.addView(queueSectionHeader);
 
@@ -2517,7 +2684,7 @@ public class MainActivity extends AppCompatActivity {
         stackContainer.addView(queueListLayout);
 
         LinearLayout catCard = createGlassCard();
-        catCard.addView(makeSectionLabel("SAVED FILES (DOWNLOADS/NOVA BROWSER)", getAccentHex()));
+        catCard.addView(makeSectionLabel("SAVED FILES (DOWNLOADS/NOVA BROWSER)"));
 
         String[] catNames = {"All", "APKs", "Videos", "Images", "Docs", "ZIPs"};
         String[][] catExts = {
@@ -2536,7 +2703,7 @@ public class MainActivity extends AppCompatActivity {
 
             for (int col = 0; col < 3; col++) {
                 final int idx = row * 3 + col;
-                Button chip = createGlassButton(catNames[idx], 0, "#2B00D2FF", "#166366F1", "#E0F2FE");
+                Button chip = createSecondaryButton(catNames[idx], 0);
                 LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(0, dp(35), 1f);
                 if (col < 2) cLp.setMargins(0, 0, dp(6), 0);
                 chip.setOnClickListener(v -> showFilteredFiles(catNames[idx], catExts[idx]));
@@ -2548,7 +2715,7 @@ public class MainActivity extends AppCompatActivity {
 
         outerGlass.addView(scrollRoot, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        Button btnBgKeep = createGlassButton("Minimize (Keep Downloading in Background)", IC_CHECK, "#2B00D2FF", "#166366F1", "#7DD3FC");
+        Button btnBgKeep = createSecondaryButton("Minimize (Keep Downloading in Background)", IC_CHECK);
         LinearLayout.LayoutParams footLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(38));
         footLp.setMargins(0, dp(8), 0, 0);
         btnBgKeep.setOnClickListener(v -> dialog.dismiss());
@@ -2558,6 +2725,7 @@ public class MainActivity extends AppCompatActivity {
 
         Runnable syncQueueUI = () -> {
             updateDownloadDockBadge();
+            StudioPalette p = getPalette();
             boolean needsFullRebuild = renderedRefs.size() != DownloadService.TASKS.size();
             if (!needsFullRebuild) {
                 for (DownloadService.TurboDownloadTask t : DownloadService.TASKS) {
@@ -2577,7 +2745,7 @@ public class MainActivity extends AppCompatActivity {
                     LinearLayout emptyCard = createGlassCard();
                     TextView tvEmpty = new TextView(this);
                     tvEmpty.setText("No active downloads.\nLong-press any image on a webpage, or paste a direct file URL above.");
-                    tvEmpty.setTextColor(Color.parseColor("#CBD5E1"));
+                    tvEmpty.setTextColor(p.textSecondary);
                     tvEmpty.setTextSize(12.2f);
                     emptyCard.addView(tvEmpty);
                     queueListLayout.addView(emptyCard);
@@ -2586,7 +2754,7 @@ public class MainActivity extends AppCompatActivity {
                         LinearLayout card = createGlassCard();
 
                         TextView tvName = new TextView(this);
-                        tvName.setTextColor(Color.parseColor("#FFFFFF"));
+                        tvName.setTextColor(p.textPrimary);
                         tvName.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
                         tvName.setTextSize(13f);
                         tvName.setSingleLine(true);
@@ -2595,7 +2763,8 @@ public class MainActivity extends AppCompatActivity {
 
                         ProgressBar pb = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
                         pb.setMax(100);
-                        LinearLayout.LayoutParams pbLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(7));
+                        pb.setProgressTintList(ColorStateList.valueOf(Color.parseColor(p.accentHex)));
+                        LinearLayout.LayoutParams pbLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(6));
                         pbLp.setMargins(0, dp(7), 0, dp(5));
                         card.addView(pb, pbLp);
 
@@ -2609,13 +2778,15 @@ public class MainActivity extends AppCompatActivity {
                         ctrlRow.setPadding(0, dp(7), 0, 0);
 
                         if (task.status == DownloadService.TurboDownloadTask.STATUS_DOWNLOADING) {
-                            Button btnPause = createGlassButton("Pause", IC_PAUSE, "#33FFD000", "#1AFFD000", "#FFE566");
+                            Button btnPause = createStyledButton("Pause", IC_PAUSE,
+                                    Color.parseColor("#24FBBF24"), Color.parseColor("#12FBBF24"),
+                                    Color.parseColor("#44FBBF24"), Color.parseColor(p.statusWarnHex));
                             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34));
                             lp.setMargins(0, 0, dp(8), 0);
                             btnPause.setOnClickListener(v -> task.status = DownloadService.TurboDownloadTask.STATUS_PAUSED);
                             ctrlRow.addView(btnPause, lp);
                         } else if (task.status == DownloadService.TurboDownloadTask.STATUS_PAUSED || task.status == DownloadService.TurboDownloadTask.STATUS_FAILED) {
-                            Button btnResume = createGlassButton("Resume", IC_PLAY, "#0072FF", "#00C6FF", "#FFFFFF");
+                            Button btnResume = createPrimaryButton("Resume", IC_PLAY);
                             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34));
                             lp.setMargins(0, 0, dp(8), 0);
                             btnResume.setOnClickListener(v -> DownloadService.resumeDownload(this, task));
@@ -2623,7 +2794,7 @@ public class MainActivity extends AppCompatActivity {
                         }
 
                         if (task.status != DownloadService.TurboDownloadTask.STATUS_COMPLETED && task.status != DownloadService.TurboDownloadTask.STATUS_CANCELLED) {
-                            Button btnCancel = createGlassButton("Cancel", IC_CLOSE, "#33EF4444", "#1AEF4444", "#FCA5A5");
+                            Button btnCancel = createDangerButton("Cancel", IC_CLOSE);
                             btnCancel.setOnClickListener(v -> {
                                 task.status = DownloadService.TurboDownloadTask.STATUS_CANCELLED;
                                 if (task.stagingFile != null && task.stagingFile.exists()) task.stagingFile.delete();
@@ -2632,7 +2803,7 @@ public class MainActivity extends AppCompatActivity {
                         }
 
                         if (task.status == DownloadService.TurboDownloadTask.STATUS_COMPLETED) {
-                            Button btnOpen = createGlassButton("Open Folder", IC_FOLDER, "#00B09B", "#00F5A0", "#042016");
+                            Button btnOpen = createPrimaryButton("Open Folder", IC_FOLDER);
                             btnOpen.setOnClickListener(v -> startActivity(new Intent(DownloadManager.ACTION_VIEW_DOWNLOADS)));
                             ctrlRow.addView(btnOpen, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34)));
                         }
@@ -2666,19 +2837,19 @@ public class MainActivity extends AppCompatActivity {
                     String etaStr = (task.speedBytesPerSec > 0 && task.totalBytes > dl)
                             ? "  •  ETA " + ((task.totalBytes - dl) / task.speedBytesPerSec) + "s" : "";
                     ref.tvStatus.setText(pct + "%  •  " + sizeRatio + "  •  " + speedStr + etaStr);
-                    ref.tvStatus.setTextColor(Color.parseColor("#00E5FF"));
+                    ref.tvStatus.setTextColor(p.textPrimary);
                 } else if (task.status == DownloadService.TurboDownloadTask.STATUS_PAUSED) {
                     ref.tvStatus.setText("PAUSED at " + pct + "%  •  " + sizeRatio);
-                    ref.tvStatus.setTextColor(Color.parseColor("#FFD000"));
+                    ref.tvStatus.setTextColor(Color.parseColor(p.statusWarnHex));
                 } else if (task.status == DownloadService.TurboDownloadTask.STATUS_COMPLETED) {
                     ref.tvStatus.setText("SAVED  •  " + DownloadService.formatBytes(dl) + "  •  " + task.savedDisplayPath);
-                    ref.tvStatus.setTextColor(Color.parseColor("#00F5A0"));
+                    ref.tvStatus.setTextColor(Color.parseColor(p.statusSuccessHex));
                 } else if (task.status == DownloadService.TurboDownloadTask.STATUS_CANCELLED) {
                     ref.tvStatus.setText("CANCELLED");
-                    ref.tvStatus.setTextColor(Color.parseColor("#FB7185"));
+                    ref.tvStatus.setTextColor(Color.parseColor(p.statusDangerHex));
                 } else {
                     ref.tvStatus.setText("FAILED: " + task.errorMsg);
-                    ref.tvStatus.setTextColor(Color.parseColor("#FB7185"));
+                    ref.tvStatus.setTextColor(Color.parseColor(p.statusDangerHex));
                 }
             }
         };
@@ -2816,16 +2987,42 @@ public class MainActivity extends AppCompatActivity {
     }
 
     // =========================================================================
-    // FILTER ENGINE (ULTRA-LOW RAM 64-BIT SORTED HASH ARRAYS)
+    // BINARY-CACHED 64-BIT HASH ADBLOCK ENGINE (LIVE SYNC + AUTO DOM REFRESH)
     // =========================================================================
 
-    private static long fnv1a64(String s) {
+    private static long fnv1a64Range(String s, int start, int end) {
         long h = 0xcbf29ce484222325L;
-        for (int i = 0; i < s.length(); i++) {
-            h ^= (s.charAt(i) & 0xff);
+        for (int i = start; i < end; i++) {
+            char c = s.charAt(i);
+            if (c >= 'A' && c <= 'Z') c = (char) (c + 32);
+            h ^= (c & 0xff);
             h *= 0x100000001b3L;
         }
         return h;
+    }
+
+    private static boolean containsIgnoreCase(String haystack, String lowerNeedle) {
+        int hLen = haystack.length();
+        int nLen = lowerNeedle.length();
+        if (nLen == 0 || nLen > hLen) return false;
+        char first = lowerNeedle.charAt(0);
+        int max = hLen - nLen;
+        for (int i = 0; i <= max; i++) {
+            char c = haystack.charAt(i);
+            if (c >= 'A' && c <= 'Z') c = (char) (c + 32);
+            if (c != first) continue;
+            boolean match = true;
+            for (int j = 1; j < nLen; j++) {
+                char hc = haystack.charAt(i + j);
+                if (hc >= 'A' && hc <= 'Z') hc = (char) (hc + 32);
+                if (hc != lowerNeedle.charAt(j)) {
+                    match = false;
+                    break;
+                }
+            }
+            if (match) return true;
+        }
+        return false;
     }
 
     private static long[] sortAndCompact(long[] arr, int count) {
@@ -2840,78 +3037,152 @@ public class MainActivity extends AppCompatActivity {
 
     private void initCoreHashes() {
         long[] ads = new long[CORE_AD_DOMAINS.length];
-        for (int i = 0; i < CORE_AD_DOMAINS.length; i++) ads[i] = fnv1a64(CORE_AD_DOMAINS[i]);
+        for (int i = 0; i < CORE_AD_DOMAINS.length; i++) {
+            String d = CORE_AD_DOMAINS[i];
+            ads[i] = fnv1a64Range(d, 0, d.length());
+        }
         adHostHashes = sortAndCompact(ads, ads.length);
 
         long[] trk = new long[CORE_TRACKER_DOMAINS.length];
-        for (int i = 0; i < CORE_TRACKER_DOMAINS.length; i++) trk[i] = fnv1a64(CORE_TRACKER_DOMAINS[i]);
+        for (int i = 0; i < CORE_TRACKER_DOMAINS.length; i++) {
+            String d = CORE_TRACKER_DOMAINS[i];
+            trk[i] = fnv1a64Range(d, 0, d.length());
+        }
         trackerHostHashes = sortAndCompact(trk, trk.length);
     }
 
-    private void loadCachedAndSyncFilterLists(boolean forceRefresh) {
-        new Thread(() -> {
-            File cacheFile = new File(getFilesDir(), "nova_shield_v6_hosts.txt");
-            if (!forceRefresh && cacheFile.exists() && cacheFile.length() > 10000) {
-                loadHashesFromFile(cacheFile);
+    private boolean loadHashesFromBinary(File binFile) {
+        try (FileInputStream fis = new FileInputStream(binFile);
+             FileChannel ch = fis.getChannel()) {
+            long size = ch.size();
+            if (size <= 0 || (size & 7L) != 0L || size > 4L * 1024 * 1024) return false;
+            int count = (int) (size >>> 3);
+            ByteBuffer bb = ByteBuffer.allocate((int) size).order(ByteOrder.LITTLE_ENDIAN);
+            while (bb.hasRemaining()) {
+                if (ch.read(bb) < 0) break;
+            }
+            bb.flip();
+            long[] arr = new long[count];
+            bb.asLongBuffer().get(arr);
+            adHostHashes = arr;
+            hostVerdictCache.clear();
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private void saveHashesToBinary(File binFile, long[] hashes) {
+        File tmp = new File(binFile.getParentFile(), binFile.getName() + ".tmp");
+        try (FileOutputStream fos = new FileOutputStream(tmp);
+             FileChannel ch = fos.getChannel()) {
+            ByteBuffer bb = ByteBuffer.allocate(hashes.length << 3).order(ByteOrder.LITTLE_ENDIAN);
+            bb.asLongBuffer().put(hashes);
+            while (bb.hasRemaining()) ch.write(bb);
+            if (binFile.exists()) binFile.delete();
+            tmp.renameTo(binFile);
+        } catch (Exception ignored) {
+            tmp.delete();
+        }
+    }
+
+    private void loadBinaryAndSyncFilterLists(boolean forceRefresh) {
+        if (isSyncingFilters && forceRefresh) return;
+        BG_EXECUTOR.submit(() -> {
+            File binFile = new File(getFilesDir(), "nova_shield_v7.bin");
+            boolean loadedBinary = false;
+            if (!forceRefresh && binFile.exists() && binFile.length() > 8000) {
+                loadedBinary = loadHashesFromBinary(binFile);
+                if (loadedBinary) {
+                    pushLiveStatsToHomeAndShield();
+                }
             }
 
-            long ageMs = System.currentTimeMillis() - cacheFile.lastModified();
-            if (forceRefresh || !cacheFile.exists() || cacheFile.length() < 10000 || ageMs > 86400000L) {
-                File tmpFile = new File(getFilesDir(), "nova_shield_v6_tmp.txt");
-                int written = 0;
-                try (BufferedWriter bw = new BufferedWriter(new FileWriter(tmpFile), 32768)) {
+            if (!forceRefresh && !loadedBinary) {
+                File oldTxt = new File(getFilesDir(), "nova_shield_v6_hosts.txt");
+                if (oldTxt.exists() && oldTxt.length() > 10000) {
+                    long[] buf = new long[MAX_SYNCED_DOMAINS + CORE_AD_DOMAINS.length];
+                    int count = 0;
+                    for (String core : CORE_AD_DOMAINS) buf[count++] = fnv1a64Range(core, 0, core.length());
+                    try (BufferedReader br = new BufferedReader(new FileReader(oldTxt), 16384)) {
+                        String line;
+                        while ((line = br.readLine()) != null && count < buf.length) {
+                            if (!line.isEmpty()) buf[count++] = fnv1a64Range(line, 0, line.length());
+                        }
+                    } catch (Exception ignored) {}
+                    if (count > 5000) {
+                        long[] compact = sortAndCompact(buf, count);
+                        adHostHashes = compact;
+                        hostVerdictCache.clear();
+                        saveHashesToBinary(binFile, compact);
+                        oldTxt.delete();
+                        loadedBinary = true;
+                        pushLiveStatsToHomeAndShield();
+                    }
+                }
+            }
+
+            long ageMs = System.currentTimeMillis() - binFile.lastModified();
+            if (forceRefresh || !loadedBinary || ageMs > 86400000L) {
+                isSyncingFilters = true;
+                pushLiveStatsToHomeAndShield();
+                try {
+                    long[] buf = new long[MAX_SYNCED_DOMAINS + CORE_AD_DOMAINS.length];
+                    int count = 0;
+                    for (String core : CORE_AD_DOMAINS) buf[count++] = fnv1a64Range(core, 0, core.length());
+
+                    int listsSucceeded = 0;
                     for (String listUrl : FILTER_LIST_URLS) {
-                        if (written >= MAX_SYNCED_DOMAINS) break;
+                        if (count >= buf.length) break;
                         HttpURLConnection conn = null;
                         try {
                             conn = (HttpURLConnection) new URL(listUrl).openConnection();
-                            conn.setConnectTimeout(7000);
-                            conn.setReadTimeout(12000);
-                            try (BufferedReader reader = new BufferedReader(new InputStreamReader(conn.getInputStream()), 16384)) {
-                                String line;
-                                while ((line = reader.readLine()) != null && written < MAX_SYNCED_DOMAINS) {
-                                    String host = parseBlocklistDomain(line);
-                                    if (host != null && !SAFE_MAIN_DOMAINS.contains(host)) {
-                                        bw.write(host);
-                                        bw.newLine();
-                                        written++;
+                            conn.setConnectTimeout(10000);
+                            conn.setReadTimeout(15000);
+                            conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0.0.0 Mobile Safari/537.36");
+                            if (conn.getResponseCode() >= 200 && conn.getResponseCode() < 300) {
+                                try (BufferedReader reader = new BufferedReader(new InputStreamReader(conn.getInputStream()), 16384)) {
+                                    String line;
+                                    while ((line = reader.readLine()) != null && count < buf.length) {
+                                        String host = parseBlocklistDomain(line);
+                                        if (host != null && !SAFE_MAIN_DOMAINS.contains(host)) {
+                                            buf[count++] = fnv1a64Range(host, 0, host.length());
+                                        }
                                     }
                                 }
+                                listsSucceeded++;
                             }
                         } catch (Exception ignored) {
                         } finally {
                             if (conn != null) conn.disconnect();
                         }
                     }
-                } catch (Exception ignored) {}
 
-                if (written > 5000) {
-                    if (cacheFile.exists()) cacheFile.delete();
-                    tmpFile.renameTo(cacheFile);
-                    loadHashesFromFile(cacheFile);
-                    int total = adHostHashes.length + trackerHostHashes.length;
-                    uiHandler.post(() -> Toast.makeText(MainActivity.this,
-                            "NOVA Shield Ready: " + String.format(Locale.US, "%,d", total) + " rules",
-                            Toast.LENGTH_SHORT).show());
-                } else {
-                    tmpFile.delete();
+                    if (count > 5000) {
+                        long[] compact = sortAndCompact(buf, count);
+                        adHostHashes = compact;
+                        hostVerdictCache.clear();
+                        saveHashesToBinary(binFile, compact);
+                        String syncStamp = new SimpleDateFormat("MMM dd, HH:mm", Locale.US).format(new Date());
+                        prefs.edit().putString("shield_last_sync", syncStamp).apply();
+
+                        int total = getTotalActiveRulesCount();
+                        final int okLists = listsSucceeded;
+                        uiHandler.post(() -> Toast.makeText(MainActivity.this,
+                                "Filter lists synced (" + okLists + " sources): "
+                                        + String.format(Locale.US, "%,d", total) + " active rules",
+                                Toast.LENGTH_SHORT).show());
+                    } else if (forceRefresh) {
+                        uiHandler.post(() -> Toast.makeText(MainActivity.this,
+                                "Could not reach filter servers — check internet connection",
+                                Toast.LENGTH_SHORT).show());
+                    }
+                } finally {
+                    isSyncingFilters = false;
+                    pushLiveStatsToHomeAndShield();
                 }
             }
-            enforceLowRamBudget();
-        }).start();
-    }
-
-    private void loadHashesFromFile(File file) {
-        long[] buf = new long[MAX_SYNCED_DOMAINS + CORE_AD_DOMAINS.length];
-        int count = 0;
-        for (String core : CORE_AD_DOMAINS) buf[count++] = fnv1a64(core);
-        try (BufferedReader br = new BufferedReader(new FileReader(file), 16384)) {
-            String line;
-            while ((line = br.readLine()) != null && count < buf.length) {
-                if (!line.isEmpty()) buf[count++] = fnv1a64(line);
-            }
-        } catch (Exception ignored) {}
-        adHostHashes = sortAndCompact(buf, count);
+        });
     }
 
     private String parseBlocklistDomain(String rawLine) {
@@ -2939,76 +3210,95 @@ public class MainActivity extends AppCompatActivity {
 
     private int classifyBlockedRequest(String host, String fullUrl) {
         if (host == null || host.isEmpty()) return 0;
-        String cleanHost = host.toLowerCase(Locale.US);
-        if (SAFE_MAIN_DOMAINS.contains(cleanHost)) return 0;
 
-        for (String allowed : allowlistDomains) {
-            if (cleanHost.equals(allowed) || cleanHost.endsWith("." + allowed)) return 0;
+        Integer cached = hostVerdictCache.get(host);
+        int hostVerdict;
+        if (cached != null) {
+            hostVerdict = cached;
+        } else {
+            hostVerdict = computeHostVerdict(host);
+            if (hostVerdictCache.size() >= MAX_HOST_CACHE) {
+                hostVerdictCache.clear();
+            }
+            hostVerdictCache.put(host, hostVerdict);
         }
 
-        long[] trkArr = trackerHostHashes;
-        long[] adArr = adHostHashes;
-        String part = cleanHost;
-        while (part.contains(".")) {
-            long h = fnv1a64(part);
-            if (Arrays.binarySearch(trkArr, h) >= 0) return 2;
-            if (Arrays.binarySearch(adArr, h) >= 0) return 1;
-            int dot = part.indexOf('.');
-            part = part.substring(dot + 1);
-        }
-
-        for (String prefix : AD_SUBDOMAIN_PREFIXES) {
-            if (cleanHost.startsWith(prefix)) return 1;
-        }
+        if (hostVerdict == -1) return 0;
+        if (hostVerdict != 0) return hostVerdict;
 
         if (fullUrl != null) {
-            String lowerUrl = fullUrl.toLowerCase(Locale.US);
             for (String kw : BLOCKED_URL_KEYWORDS) {
-                if (lowerUrl.contains(kw)) return 1;
+                if (containsIgnoreCase(fullUrl, kw)) return 1;
             }
         }
         return 0;
     }
 
-    private WebResourceResponse createBlockedResponse() {
-        InputStream abortStream = new InputStream() {
-            @Override
-            public int read() throws IOException {
-                throw new IOException("Blocked by NOVA Shield");
+    private int computeHostVerdict(String host) {
+        String cleanHost = host.toLowerCase(Locale.US);
+
+        if (!allowlistDomains.isEmpty()) {
+            for (String allowed : allowlistDomains) {
+                if (cleanHost.equals(allowed) || cleanHost.endsWith("." + allowed)) return -1;
             }
-        };
-        return new WebResourceResponse("text/plain", "UTF-8", abortStream);
+        }
+
+        if (SAFE_MAIN_DOMAINS.contains(cleanHost)) return 0;
+
+        long[] trkArr = trackerHostHashes;
+        long[] adArr = adHostHashes;
+        int len = cleanHost.length();
+        int start = 0;
+        while (start < len) {
+            int dot = cleanHost.indexOf('.', start);
+            if (dot == -1) break;
+            long h = fnv1a64Range(cleanHost, start, len);
+            if (Arrays.binarySearch(trkArr, h) >= 0) return 2;
+            if (Arrays.binarySearch(adArr, h) >= 0) return 1;
+            start = dot + 1;
+        }
+
+        for (String prefix : AD_SUBDOMAIN_PREFIXES) {
+            if (cleanHost.startsWith(prefix)) return 1;
+        }
+        return 0;
     }
 
-    private void injectNovaShieldHook(WebView view) {
-        if (!isAdBlockEnabled || isNoJsBypassActive) return;
-        String aggFlag = isAggressiveInterstitialBlock ? "true" : "false";
-        String jsHook = "javascript:(function(){"
-            + "if(window.__novaShieldV6)return;window.__novaShieldV6=true;"
+    private WebResourceResponse createBlockedResponse() {
+        return new WebResourceResponse("text/plain", "UTF-8", ABORT_STREAM);
+    }
+
+    private String getShieldJs(boolean aggressive) {
+        if (aggressive && cachedShieldJsAgg != null) return cachedShieldJsAgg;
+        if (!aggressive && cachedShieldJsNorm != null) return cachedShieldJsNorm;
+
+        String aggFlag = aggressive ? "true" : "false";
+        String js = "(function(){"
+            + "if(window.__novaShieldV7)return;window.__novaShieldV7=true;"
             + "function checkBlocked(u){"
-            + "try{if(!u)return false;const s=u.toString();"
+            + "try{if(!u)return false;var s=u.toString();"
             + "if(window.NovaShield&&window.NovaShield.isBlocked(s))return true;}catch(e){}return false;}"
-            + "const origFetch=window.fetch;"
+            + "var origFetch=window.fetch;"
             + "window.fetch=function(input,init){"
-            + "const u=(typeof input==='string')?input:(input&&input.url?input.url:'');"
+            + "var u=(typeof input==='string')?input:(input&&input.url?input.url:'');"
             + "if(checkBlocked(u))return Promise.reject(new TypeError('Blocked by NOVA Shield'));"
             + "return origFetch.apply(this,arguments).then(function(resp){"
             + "try{if(u.indexOf('youtubei/v1/player')!==-1||u.indexOf('youtubei/v1/next')!==-1){"
-            + "const clone=resp.clone();return clone.text().then(function(txt){"
-            + "try{let j=JSON.parse(txt);delete j.adPlacements;delete j.playerAds;delete j.adSlots;delete j.adBreakHeartbeatParams;"
+            + "var clone=resp.clone();return clone.text().then(function(txt){"
+            + "try{var j=JSON.parse(txt);delete j.adPlacements;delete j.playerAds;delete j.adSlots;delete j.adBreakHeartbeatParams;"
             + "return new Response(JSON.stringify(j),{status:resp.status,statusText:resp.statusText,headers:resp.headers});}"
             + "catch(e){return resp;}});}}catch(e){}return resp;});};"
-            + "const origOpen=XMLHttpRequest.prototype.open;"
+            + "var origOpen=XMLHttpRequest.prototype.open;"
             + "XMLHttpRequest.prototype.open=function(m,u){"
             + "if(checkBlocked(u)){this.__blocked=true;}return origOpen.apply(this,arguments);};"
-            + "const origSend=XMLHttpRequest.prototype.send;"
+            + "var origSend=XMLHttpRequest.prototype.send;"
             + "XMLHttpRequest.prototype.send=function(){"
             + "if(this.__blocked){this.dispatchEvent(new Event('error'));return;}"
             + "return origSend.apply(this,arguments);};"
-            + "const origWinOpen=window.open;"
+            + "var origWinOpen=window.open;"
             + "window.open=function(u){if(!u||checkBlocked(u))return null;return origWinOpen.apply(this,arguments);};"
-            + "const origParse=JSON.parse;"
-            + "JSON.parse=function(t){let r=origParse.apply(this,arguments);"
+            + "var origParse=JSON.parse;"
+            + "JSON.parse=function(t){var r=origParse.apply(this,arguments);"
             + "if(r&&typeof r==='object'&&(r.adPlacements||r.playerAds||r.adSlots)){"
             + "delete r.adPlacements;delete r.playerAds;delete r.adSlots;}return r;};"
             + "var st=document.createElement('style');"
@@ -3021,49 +3311,59 @@ public class MainActivity extends AppCompatActivity {
             + "ytd-promoted-sparkles-web-renderer,ytd-in-feed-ad-layout-renderer,ytm-companion-ad-renderer,"
             + "#masthead-ad,#player-ads,.ytp-ad-overlay-container,.ytp-ad-text-overlay,"
             + "[data-testid=\"ad-slot\"],[data-testid=\"in-app-message\"]{display:none!important;visibility:hidden!important;height:0!important;}';"
-            + "if(document.head)document.head.appendChild(st);"
+            + "(document.head||document.documentElement).appendChild(st);"
             + "if(" + aggFlag + "){"
-            + "function purgeInterstitials(){"
-            + "try{var nodes=document.querySelectorAll('div,section,aside,iframe');"
-            + "for(var i=0;i<nodes.length;i++){"
-            + "var el=nodes[i];if(!el||el===document.body||el===document.documentElement)continue;"
-            + "var cs=window.getComputedStyle(el);"
+            + "var adClsRe=/interstitial|popunder|ad-overlay|ad_overlay|ad-modal|ad-popup|vignette|banner-ad|adframe/;"
+            + "var adTxtRe=/close ad|are you 18\\+|confirm.*18\\+|advertisement|sponsored/i;"
+            + "function checkNode(el){"
+            + "if(!el||el.nodeType!==1||el===document.body||el===document.documentElement)return;"
             + "var idc=((el.id||'')+' '+(el.className||'')).toLowerCase();"
-            + "var txt=(el.innerText||'').trim();"
-            + "var isFixed=(cs.position==='fixed'||cs.position==='absolute')&&parseInt(cs.zIndex||0)>=10;"
-            + "var hasAdWord=/close ad|are you 18\\+|confirm.*18\\+|advertisement|sponsored/i.test(txt)&&txt.length<260;"
-            + "var hasAdClass=/interstitial|popunder|ad-overlay|ad_overlay|ad-modal|ad-popup|vignette|banner-ad|adframe/.test(idc);"
-            + "if((isFixed&&hasAdWord)||hasAdClass){"
+            + "if(adClsRe.test(idc)){el.remove();if(window.NovaShield)window.NovaShield.reportDomAdRemoved();return;}"
+            + "var txt=(el.textContent||'').trim();"
+            + "if(txt.length>0&&txt.length<260&&adTxtRe.test(txt)){"
+            + "var cs=window.getComputedStyle(el);"
+            + "if((cs.position==='fixed'||cs.position==='absolute')&&parseInt(cs.zIndex||0)>=10){"
             + "el.remove();if(window.NovaShield)window.NovaShield.reportDomAdRemoved();"
-            + "document.body.style.overflow='auto';document.documentElement.style.overflow='auto';}"
-            + "}}catch(e){}}"
-            + "purgeInterstitials();"
-            + "new MutationObserver(purgeInterstitials).observe(document.documentElement,{childList:true,subtree:true});"
-            + "setInterval(purgeInterstitials,700);}"
-            + "const h=location.hostname;"
+            + "document.body.style.overflow='auto';document.documentElement.style.overflow='auto';}}}"
+            + "var pending=[];var rafId=0;"
+            + "function flush(){rafId=0;var list=pending;pending=[];for(var i=0;i<list.length;i++)checkNode(list[i]);}"
+            + "new MutationObserver(function(muts){"
+            + "for(var i=0;i<muts.length;i++){var an=muts[i].addedNodes;"
+            + "for(var j=0;j<an.length;j++){if(an[j].nodeType===1)pending.push(an[j]);}}"
+            + "if(pending.length&&!rafId){rafId=setTimeout(function(){requestAnimationFrame(flush);},260);}"
+            + "}).observe(document.documentElement,{childList:true,subtree:true});}"
+            + "var h=location.hostname;"
             + "if(h.indexOf('youtube.com')!==-1){"
             + "setInterval(function(){"
-            + "try{const p=document.querySelector('.html5-video-player');"
-            + "const v=document.querySelector('video');"
-            + "const skip=document.querySelector('.ytp-ad-skip-button,.ytp-ad-skip-button-modern,.ytp-skip-ad-button,.ytp-ad-skip-button-slot button');"
+            + "try{var p=document.querySelector('.html5-video-player');"
+            + "var skip=document.querySelector('.ytp-ad-skip-button,.ytp-ad-skip-button-modern,.ytp-skip-ad-button,.ytp-ad-skip-button-slot button');"
             + "if(skip)skip.click();"
-            + "if(p&&(p.classList.contains('ad-showing')||p.classList.contains('ad-interrupting'))&&v){"
-            + "v.muted=true;if(isFinite(v.duration)&&v.duration>0){v.currentTime=v.duration;}else{v.playbackRate=16;}}"
-            + "}catch(e){}},300);}"
+            + "if(p&&(p.classList.contains('ad-showing')||p.classList.contains('ad-interrupting'))){"
+            + "var v=document.querySelector('video');"
+            + "if(v){v.muted=true;if(isFinite(v.duration)&&v.duration>0){v.currentTime=v.duration;}else{v.playbackRate=16;}}}"
+            + "}catch(e){}},400);}"
             + "if(h.indexOf('spotify.com')!==-1){"
             + "setInterval(function(){"
-            + "try{const titleEl=document.querySelector('[data-testid=\"context-item-info-title\"],[data-testid=\"now-playing-widget\"]');"
-            + "const isAd=titleEl&&/advertisement|spotify\\s*free/i.test(titleEl.textContent||'');"
+            + "try{var titleEl=document.querySelector('[data-testid=\"context-item-info-title\"],[data-testid=\"now-playing-widget\"]');"
+            + "var isAd=titleEl&&/advertisement|spotify\\s*free/i.test(titleEl.textContent||'');"
             + "document.querySelectorAll('audio,video').forEach(function(m){"
             + "if(isAd){m.muted=true;if(isFinite(m.duration)&&m.duration>0&&m.duration<65){m.currentTime=m.duration;}}"
             + "else if(m.muted&&m.__novaMuted){m.muted=false;m.__novaMuted=false;}"
-            + "if(isAd)m.__novaMuted=true;});}catch(e){}},450);}"
+            + "if(isAd)m.__novaMuted=true;});}catch(e){}},550);}"
             + "})();";
-        view.evaluateJavascript(jsHook, null);
+
+        if (aggressive) cachedShieldJsAgg = js;
+        else cachedShieldJsNorm = js;
+        return js;
+    }
+
+    private void injectNovaShieldHook(WebView view) {
+        if (!isAdBlockEnabled || isNoJsBypassActive) return;
+        view.evaluateJavascript(getShieldJs(isAggressiveInterstitialBlock), null);
     }
 
     // =========================================================================
-    // TAB ENGINE, WEBVIEW SETUP & LIFECYCLE
+    // TAB ENGINE, WEBVIEW ACCELERATION & LIFECYCLE
     // =========================================================================
 
     private WebView getCurrentWebView() {
@@ -3083,7 +3383,6 @@ public class MainActivity extends AppCompatActivity {
 
         if ("nova://home".equals(initialUrl)) loadNovaHome(webView);
         else webView.loadUrl(initialUrl);
-        enforceLowRamBudget();
     }
 
     private void switchToTab(int index) {
@@ -3109,11 +3408,13 @@ public class MainActivity extends AppCompatActivity {
         btnTabs.setText(String.valueOf(tabs.size()));
 
         String url = active.getUrl();
-        if (url == null || url.startsWith("https://nova.browser")) {
+        isOnHomePage = (url == null || url.startsWith("https://nova.browser"));
+        if (isOnHomePage) {
             etUrl.setText("");
             etUrl.setHint("Search " + searchEngineName + " or enter URL...");
             updateShieldToolbarIcon(false);
             animateBarsToDp(54);
+            pushLiveStatsToHomeAndShield();
         } else {
             etUrl.setText(url);
             updateShieldToolbarIcon(!url.startsWith("https://"));
@@ -3135,7 +3436,6 @@ public class MainActivity extends AppCompatActivity {
 
         if (tabs.isEmpty()) createNewTab("nova://home");
         else switchToTab(Math.min(index, tabs.size() - 1));
-        enforceLowRamBudget();
     }
 
     private void setupWebView(WebView webView) {
@@ -3154,6 +3454,9 @@ public class MainActivity extends AppCompatActivity {
         settings.setBlockNetworkImage(isDataSaver);
         settings.setTextZoom(textZoomPercent);
         settings.setCacheMode(isIncognito ? WebSettings.LOAD_NO_CACHE : WebSettings.LOAD_DEFAULT);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            settings.setOffscreenPreRaster(true);
+        }
 
         if (defaultUserAgent == null) defaultUserAgent = settings.getUserAgentString();
 
@@ -3174,16 +3477,22 @@ public class MainActivity extends AppCompatActivity {
         });
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            final int showTopPx = dp(12);
+            final int hideThresholdPx = dp(24);
+            final int revealThresholdPx = -dp(16);
             webView.setOnScrollChangeListener((v, scrollX, scrollY, oldScrollX, oldScrollY) -> {
-                String currentUrl = webView.getUrl();
-                if (currentUrl != null && currentUrl.startsWith("https://nova.browser")) {
-                    animateBarsToDp(54);
+                if (isOnHomePage) {
+                    if (currentBarHeightDp != 54) animateBarsToDp(54);
                     return;
                 }
                 int dy = scrollY - oldScrollY;
-                if (scrollY <= dp(10)) animateBarsToDp(46);
-                else if (dy > dp(18)) animateBarsToDp(0);
-                else if (dy < -dp(14)) animateBarsToDp(46);
+                if (scrollY <= showTopPx) {
+                    if (currentBarHeightDp != 46) animateBarsToDp(46);
+                } else if (dy > hideThresholdPx) {
+                    if (currentBarHeightDp != 0) animateBarsToDp(0);
+                } else if (dy < revealThresholdPx) {
+                    if (currentBarHeightDp != 46) animateBarsToDp(46);
+                }
             });
         }
 
@@ -3212,9 +3521,11 @@ public class MainActivity extends AppCompatActivity {
             @Override
             public void onPageStarted(WebView view, String url, Bitmap favicon) {
                 super.onPageStarted(view, url, favicon);
+                boolean home = url == null || url.startsWith("https://nova.browser");
                 if (view == getCurrentWebView()) {
+                    isOnHomePage = home;
                     pageBlockedCount = 0;
-                    if (url.startsWith("https://nova.browser")) {
+                    if (home) {
                         etUrl.setText("");
                         updateShieldToolbarIcon(false);
                         animateBarsToDp(54);
@@ -3225,20 +3536,22 @@ public class MainActivity extends AppCompatActivity {
                     }
                     progressBar.setVisibility(View.VISIBLE);
                 }
-                injectNovaShieldHook(view);
+                if (!home) injectNovaShieldHook(view);
             }
 
             @Override
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
-                injectNovaShieldHook(view);
+                boolean home = url == null || url.startsWith("https://nova.browser");
+                if (!home) injectNovaShieldHook(view);
                 if (view == getCurrentWebView()) {
+                    isOnHomePage = home;
                     progressBar.setVisibility(View.GONE);
+                    if (home) pushLiveStatsToHomeAndShield();
                 }
-                if (!isIncognito && url != null && !url.startsWith("https://nova.browser")) {
-                    saveToHistory(view.getTitle(), url);
+                if (!isIncognito && !home) {
+                    saveToHistoryAsync(view.getTitle(), url);
                 }
-                enforceLowRamBudget();
             }
 
             @Override
@@ -3266,8 +3579,9 @@ public class MainActivity extends AppCompatActivity {
         webView.setWebChromeClient(new WebChromeClient() {
             @Override
             public void onProgressChanged(WebView view, int newProgress) {
-                if (newProgress > 15 && newProgress < 95) injectNovaShieldHook(view);
-                if (view == getCurrentWebView()) progressBar.setProgress(newProgress);
+                if (view == getCurrentWebView()) {
+                    progressBar.setProgress(newProgress);
+                }
             }
 
             @Override
@@ -3304,10 +3618,12 @@ public class MainActivity extends AppCompatActivity {
             wv.onPause();
             if (isBatterySaver) wv.pauseTimers();
         }
-        prefs.edit()
-            .putInt("ads_blocked", adsBlockedCount)
-            .putInt("trackers_blocked", trackersBlockedCount)
-            .apply();
+        final int ads = adsBlockedCount;
+        final int trk = trackersBlockedCount;
+        BG_EXECUTOR.submit(() -> prefs.edit()
+                .putInt("ads_blocked", ads)
+                .putInt("trackers_blocked", trk)
+                .apply());
     }
 
     @Override
@@ -3319,17 +3635,17 @@ public class MainActivity extends AppCompatActivity {
             wv.resumeTimers();
         }
         updateDownloadDockBadge();
-        enforceLowRamBudget();
+        if (isOnHomePage) pushLiveStatsToHomeAndShield();
     }
 
     @Override
     public void onTrimMemory(int level) {
         super.onTrimMemory(level);
         if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            hostVerdictCache.clear();
             for (int i = 0; i < tabs.size(); i++) {
                 if (i != currentTabIndex) tabs.get(i).clearCache(false);
             }
-            System.gc();
         }
     }
 
@@ -3342,25 +3658,12 @@ public class MainActivity extends AppCompatActivity {
         return getUsedRamMbLong() + " MB";
     }
 
-    private void enforceLowRamBudget() {
-        if (getUsedRamMbLong() >= 15) {
-            uiHandler.post(() -> {
-                for (int i = 0; i < tabs.size(); i++) {
-                    if (i != currentTabIndex) {
-                        tabs.get(i).clearCache(false);
-                        tabs.get(i).onPause();
-                    }
-                }
-            });
-            System.gc();
-        }
-    }
-
     // =========================================================================
-    // DEVELOPER PAGE, TAB SWITCHER, BOOKMARKS, HISTORY & UTILITIES
+    // DEVELOPER PAGE, TAB SWITCHER, BOOKMARKS, ASYNC HISTORY & UTILITIES
     // =========================================================================
 
     private void showAboutDeveloperDialog() {
+        StudioPalette pal = getPalette();
         Dialog dialog = new Dialog(this);
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
 
@@ -3369,19 +3672,19 @@ public class MainActivity extends AppCompatActivity {
 
         LinearLayout card = createGlassCard();
         TextView tvInfo = new TextView(this);
-        tvInfo.setText("NOVA Browser v" + APP_VERSION + " — Liquid Glass Edition\n\n"
+        tvInfo.setText("NOVA Browser v" + APP_VERSION + " — Minimal Studio Edition\n\n"
                 + "Developer: " + DEV_NAME + "\n"
                 + "Email: " + DEV_EMAIL + "\n"
                 + "GitHub: @shahalamlaskarofficial\n\n"
                 + "Regular Updates:\n"
-                + "NOVA Browser is actively maintained with regular updates bringing stronger filter lists, faster download stability, UI improvements, and RAM optimization. Check Releases for seamless in-place APK updates.");
-        tvInfo.setTextColor(Color.parseColor("#E2E8F0"));
+                + "NOVA Browser is actively maintained with regular updates bringing stronger filter lists, faster startup & rendering, download stability, and RAM optimization. Check Releases for seamless in-place APK updates.");
+        tvInfo.setTextColor(pal.textSecondary);
         tvInfo.setTextSize(12.5f);
         tvInfo.setLineSpacing(dp(2), 1f);
         card.addView(tvInfo);
         outer.addView(card);
 
-        Button btnEmail = createGlassButton("Email Developer", IC_MAIL, "#0072FF", "#00C6FF", "#FFFFFF");
+        Button btnEmail = createPrimaryButton("Email Developer", IC_MAIL);
         LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(40));
         bLp.setMargins(0, 0, 0, dp(8));
         btnEmail.setOnClickListener(v -> {
@@ -3391,7 +3694,7 @@ public class MainActivity extends AppCompatActivity {
         });
         outer.addView(btnEmail, bLp);
 
-        Button btnGit = createGlassButton("Check GitHub Releases", IC_RELOAD, "#2B00F5A0", "#1400B09B", "#00F5A0");
+        Button btnGit = createSecondaryButton("Check GitHub Releases", IC_RELOAD);
         btnGit.setOnClickListener(v -> {
             WebView wv = getCurrentWebView();
             if (wv != null) wv.loadUrl(DEV_GITHUB + "/Nova-Browser--advanced-/releases");
@@ -3422,12 +3725,9 @@ public class MainActivity extends AppCompatActivity {
                 title = "NOVA Home";
             }
             boolean isActive = (i == currentTabIndex);
-            Button tb = createGlassButton(
-                    (i + 1) + ". " + title + (isActive ? "  [Active]" : "  [Suspended]"),
-                    isActive ? IC_CHECK : IC_GLOBE,
-                    isActive ? "#3300D2FF" : "#22FFFFFF",
-                    isActive ? "#186366F1" : "#10FFFFFF",
-                    isActive ? "#FFFFFF" : "#CBD5E1");
+            Button tb = isActive
+                    ? createPrimaryButton((i + 1) + ". " + title + "  [Active]", IC_CHECK)
+                    : createSecondaryButton((i + 1) + ". " + title + "  [Suspended]", IC_GLOBE);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(40));
             lp.setMargins(0, 0, 0, dp(6));
             tb.setOnClickListener(v -> { dialog.dismiss(); switchToTab(idx); });
@@ -3440,14 +3740,14 @@ public class MainActivity extends AppCompatActivity {
         LinearLayout.LayoutParams aLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         aLp.setMargins(0, dp(8), 0, 0);
 
-        Button bNew = createGlassButton("New Tab", IC_PLUS, "#0072FF", "#00C6FF", "#FFFFFF");
+        Button bNew = createPrimaryButton("New Tab", IC_PLUS);
         LinearLayout.LayoutParams l1 = new LinearLayout.LayoutParams(0, dp(38), 1f);
         l1.setMargins(0, 0, dp(6), 0);
         bNew.setOnClickListener(v -> { dialog.dismiss(); createNewTab("nova://home"); });
         actions.addView(bNew, l1);
 
         if (!closedTabs.isEmpty()) {
-            Button bRe = createGlassButton("Reopen", IC_RELOAD, "#2BFFFFFF", "#12FFFFFF", "#FFFFFF");
+            Button bRe = createSecondaryButton("Reopen", IC_RELOAD);
             LinearLayout.LayoutParams l2 = new LinearLayout.LayoutParams(0, dp(38), 1f);
             l2.setMargins(0, 0, dp(6), 0);
             bRe.setOnClickListener(v -> { dialog.dismiss(); createNewTab(closedTabs.remove(0)); });
@@ -3455,7 +3755,7 @@ public class MainActivity extends AppCompatActivity {
         }
 
         if (tabs.size() > 1) {
-            Button bCls = createGlassButton("Close", IC_TRASH, "#33EF4444", "#1AEF4444", "#FCA5A5");
+            Button bCls = createDangerButton("Close", IC_TRASH);
             bCls.setOnClickListener(v -> { dialog.dismiss(); closeTab(currentTabIndex); });
             actions.addView(bCls, new LinearLayout.LayoutParams(0, dp(38), 1f));
         }
@@ -3465,6 +3765,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void showPerformanceOptimizerDialog() {
+        StudioPalette pal = getPalette();
         Dialog dialog = new Dialog(this);
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
 
@@ -3474,11 +3775,13 @@ public class MainActivity extends AppCompatActivity {
         LinearLayout card = createGlassCard();
         TextView tv = new TextView(this);
         tv.setText("JVM Heap Used: " + getRamUsageMb() + "\n"
-                + "Blocklist Index: ~1.4 MB (64-bit Primitive Array)\n"
+                + "Blocklist Index: Binary FNV-1a (~1.4 MB, ~4ms Load)\n"
+                + "Active Filter Rules: " + String.format(Locale.US, "%,d", getTotalActiveRulesCount()) + "\n"
+                + "Host Cache Entries: " + hostVerdictCache.size() + " / " + MAX_HOST_CACHE + "\n"
                 + "Active Tabs: 1  •  Suspended Tabs: " + Math.max(0, tabs.size() - 1) + "\n"
                 + "Battery Saver (Pause Timers): " + (isBatterySaver ? "Enabled" : "Disabled"));
-        tv.setTextColor(Color.parseColor("#CBD5E1"));
-        tv.setTextSize(12.5f);
+        tv.setTextColor(pal.textSecondary);
+        tv.setTextSize(12.2f);
         tv.setLineSpacing(dp(3), 1f);
         card.addView(tv);
         outer.addView(card);
@@ -3486,21 +3789,23 @@ public class MainActivity extends AppCompatActivity {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
 
-        Button btnBoost = createGlassButton("Boost RAM Now", IC_BOLT, "#0072FF", "#00C6FF", "#FFFFFF");
+        Button btnBoost = createPrimaryButton("Boost RAM Now", IC_BOLT);
         LinearLayout.LayoutParams l1 = new LinearLayout.LayoutParams(0, dp(39), 1f);
         l1.setMargins(0, 0, dp(8), 0);
         btnBoost.setOnClickListener(v -> {
+            hostVerdictCache.clear();
             for (int i = 0; i < tabs.size(); i++) {
                 tabs.get(i).clearCache(false);
                 if (i != currentTabIndex) tabs.get(i).onPause();
             }
             System.gc();
+            pushLiveStatsToHomeAndShield();
             Toast.makeText(this, "RAM trimmed (" + getRamUsageMb() + ")", Toast.LENGTH_SHORT).show();
             dialog.dismiss();
         });
         row.addView(btnBoost, l1);
 
-        Button btnBat = createGlassButton(isBatterySaver ? "Battery: ON" : "Battery: OFF", IC_CHECK, "#2BFFFFFF", "#12FFFFFF", "#FFFFFF");
+        Button btnBat = createSecondaryButton(isBatterySaver ? "Battery: ON" : "Battery: OFF", IC_CHECK);
         btnBat.setOnClickListener(v -> {
             isBatterySaver = !isBatterySaver;
             prefs.edit().putBoolean("battery_saver", isBatterySaver).apply();
@@ -3544,7 +3849,7 @@ public class MainActivity extends AppCompatActivity {
                 searchEngineUrl = urls[which];
                 prefs.edit().putString("search_name", searchEngineName).putString("search_url", searchEngineUrl).apply();
                 WebView wv = getCurrentWebView();
-                if (wv != null && (wv.getUrl() == null || wv.getUrl().startsWith("https://nova.browser"))) loadNovaHome(wv);
+                if (wv != null && isOnHomePage) loadNovaHome(wv);
                 Toast.makeText(this, "Search Engine: " + searchEngineName, Toast.LENGTH_SHORT).show();
             })
             .show();
@@ -3605,7 +3910,7 @@ public class MainActivity extends AppCompatActivity {
             .setItems(list.toArray(new String[0]), (d, which) -> {
                 WebView wv = getCurrentWebView();
                 if (which == 0) {
-                    if (wv != null && wv.getUrl() != null && !wv.getUrl().startsWith("https://nova.browser")) {
+                    if (wv != null && !isOnHomePage && wv.getUrl() != null) {
                         String entry = (wv.getTitle() != null ? wv.getTitle() : "Site") + " | " + wv.getUrl();
                         saved.add(entry);
                         prefs.edit().putStringSet("bookmarks", saved).apply();
@@ -3625,11 +3930,22 @@ public class MainActivity extends AppCompatActivity {
             .show();
     }
 
-    private void saveToHistory(String title, String url) {
-        Set<String> history = new HashSet<>(prefs.getStringSet("history", new HashSet<>()));
-        String time = new SimpleDateFormat("MM/dd HH:mm", Locale.US).format(new Date());
-        history.add("[" + time + "] " + ((title != null && !title.isEmpty()) ? title : url) + " | " + url);
-        prefs.edit().putStringSet("history", history).apply();
+    private void saveToHistoryAsync(String title, String url) {
+        BG_EXECUTOR.submit(() -> {
+            synchronized (historyLock) {
+                Set<String> history = new HashSet<>(prefs.getStringSet("history", new HashSet<>()));
+                if (history.size() >= MAX_HISTORY_ITEMS) {
+                    Iterator<String> it = history.iterator();
+                    if (it.hasNext()) {
+                        it.next();
+                        it.remove();
+                    }
+                }
+                String time = historyDateFormat.format(new Date());
+                history.add("[" + time + "] " + ((title != null && !title.isEmpty()) ? title : url) + " | " + url);
+                prefs.edit().putStringSet("history", history).apply();
+            }
+        });
     }
 
     private void showHistoryDialog() {
@@ -3687,9 +4003,9 @@ public class MainActivity extends AppCompatActivity {
             wv.clearCache(true);
             wv.clearHistory();
         }
+        hostVerdictCache.clear();
         CookieManager.getInstance().removeAllCookies(null);
         prefs.edit().remove("history").apply();
-        System.gc();
         Toast.makeText(this, "Cache, cookies, and history cleared", Toast.LENGTH_SHORT).show();
     }
 }
