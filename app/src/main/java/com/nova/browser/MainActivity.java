@@ -118,7 +118,7 @@ public class MainActivity extends AppCompatActivity {
     private static final String DEV_NAME = "Shah Alam Laskar";
     private static final String DEV_EMAIL = "shahalamlaskar.official@gmail.com";
     private static final String DEV_GITHUB = "https://github.com/shahalamlaskarofficial";
-    private static final String APP_VERSION = "4.8";
+    private static final String APP_VERSION = "4.9";
     private static final int MAX_SYNCED_DOMAINS = 195000;
     private static final int MAX_HOST_CACHE = 2048;
     private static final int MAX_HISTORY_ITEMS = 150;
@@ -1843,8 +1843,57 @@ public class MainActivity extends AppCompatActivity {
     }
 
     // =========================================================================
-    // 4-ENGINE TEMP MAIL (MINIMALIST STUDIO PALETTE + AUTO OTP COPY)
+    // 3-ENGINE TEMP MAIL (MAIL.TM -> MAIL.GW -> GUERRILLA ALT DOMAINS) + GLASS UI
     // =========================================================================
+
+    private static final String[] TM_PROVIDERS = {"mail.tm", "mail.gw", "guerrillamail"};
+    private static final String[] GUERRILLA_ALT_DOMAINS = {"sharklasers.com", "pokemail.net", "spam4.me", "grr.la"};
+
+    private String cleanEmailText(String raw) {
+        if (raw == null || raw.isEmpty()) return "";
+        String plain = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N
+                ? Html.fromHtml(raw, Html.FROM_HTML_MODE_LEGACY).toString()
+                : Html.fromHtml(raw).toString());
+        // Strip [OBJ] image replacement chars, zero-width spaces, and excessive blank lines
+        plain = plain.replace("\uFFFC", "")
+                .replace("\u200B", "")
+                .replace("\u200C", "")
+                .replace("\u200D", "")
+                .replace("\uFEFF", "")
+                .replace("\r\n", "\n")
+                .replace('\r', '\n');
+        plain = plain.replaceAll("[ \\t]+\\n", "\n")
+                .replaceAll("\\n{3,}", "\n\n")
+                .trim();
+        return plain;
+    }
+
+    private String makeSingleLineExcerpt(String raw) {
+        String cleaned = cleanEmailText(raw);
+        if (cleaned.isEmpty()) return "";
+        cleaned = cleaned.replaceAll("\\s+", " ").trim();
+        return cleaned.length() > 140 ? cleaned.substring(0, 137) + "..." : cleaned;
+    }
+
+    private String extractOtpCode(String text) {
+        if (text == null || text.isEmpty()) return null;
+        // Prefer 6-digit codes first, then 4-8 digit codes
+        Matcher m6 = Pattern.compile("\\b(\\d{6})\\b").matcher(text);
+        if (m6.find()) return m6.group(1);
+        Matcher mAny = Pattern.compile("\\b(\\d{4,8})\\b").matcher(text);
+        if (mAny.find()) return mAny.group(1);
+        return null;
+    }
+
+    private JSONArray extractJsonList(String body) throws Exception {
+        String t = body.trim();
+        if (t.startsWith("[")) return new JSONArray(t);
+        JSONObject obj = new JSONObject(t);
+        if (obj.has("hydra:member")) return obj.getJSONArray("hydra:member");
+        if (obj.has("member")) return obj.getJSONArray("member");
+        if (obj.has("data")) return obj.getJSONArray("data");
+        return new JSONArray();
+    }
 
     private void showTempMailDialog() {
         StudioPalette pal = getPalette();
@@ -1852,34 +1901,88 @@ public class MainActivity extends AppCompatActivity {
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
 
         LinearLayout outer = createModalOuterContainer();
-        outer.addView(createModalHeader("NOVA Temp Mail", IC_MAIL, dialog::dismiss));
 
+        // Compact Studio Header: Icon + Title + Provider Pill + Refresh Icon + Close Icon
+        LinearLayout hdr = new LinearLayout(this);
+        hdr.setOrientation(LinearLayout.HORIZONTAL);
+        hdr.setGravity(Gravity.CENTER_VERTICAL);
+        hdr.setPadding(dp(2), 0, dp(2), dp(12));
+
+        ImageView ivMail = new ImageView(this);
+        ivMail.setImageDrawable(icon(IC_MAIL, Color.parseColor(pal.accentHex), 19));
+        LinearLayout.LayoutParams ivLp = new LinearLayout.LayoutParams(dp(22), dp(22));
+        ivLp.setMargins(0, 0, dp(8), 0);
+        hdr.addView(ivMail, ivLp);
+
+        TextView tvTitle = new TextView(this);
+        tvTitle.setText("Temp Mail");
+        tvTitle.setTextColor(pal.textPrimary);
+        tvTitle.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        tvTitle.setTextSize(16.5f);
+        hdr.addView(tvTitle);
+
+        TextView tvProvBadge = new TextView(this);
+        String savedProv = prefs.getString("tm_provider_v3", "mail.tm");
+        tvProvBadge.setText(savedProv.toUpperCase(Locale.US));
+        tvProvBadge.setTextColor(pal.textSecondary);
+        tvProvBadge.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        tvProvBadge.setTextSize(9.5f);
+        tvProvBadge.setLetterSpacing(0.06f);
+        tvProvBadge.setPadding(dp(8), dp(3), dp(8), dp(3));
+        tvProvBadge.setBackground(makeGlassDrawable(pal.pillTop, pal.pillBot, pal.pillRim, 8, 1));
+        LinearLayout.LayoutParams pBadgeLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        pBadgeLp.setMargins(dp(8), 0, 0, 0);
+        hdr.addView(tvProvBadge, pBadgeLp);
+
+        View spacer = new View(this);
+        hdr.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
+
+        ImageButton btnHdrRefresh = new ImageButton(this);
+        btnHdrRefresh.setImageDrawable(icon(IC_RELOAD, pal.textPrimary, 16));
+        btnHdrRefresh.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        btnHdrRefresh.setBackground(makeGlassDrawable(pal.pillTop, pal.pillBot, pal.pillRim, 11, 1));
+        LinearLayout.LayoutParams refLp = new LinearLayout.LayoutParams(dp(34), dp(34));
+        refLp.setMargins(0, 0, dp(6), 0);
+        hdr.addView(btnHdrRefresh, refLp);
+
+        ImageButton btnHdrClose = new ImageButton(this);
+        btnHdrClose.setImageDrawable(icon(IC_CLOSE, pal.textSecondary, 16));
+        btnHdrClose.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        btnHdrClose.setBackground(makeGlassDrawable(pal.pillTop, pal.pillBot, pal.pillRim, 11, 1));
+        btnHdrClose.setOnClickListener(v -> dialog.dismiss());
+        hdr.addView(btnHdrClose, new LinearLayout.LayoutParams(dp(34), dp(34)));
+
+        outer.addView(hdr);
+
+        // Sleek Recessed Email Address Card
         LinearLayout addrCard = createGlassCard();
-        TextView tvProv = new TextView(this);
-        String prov = prefs.getString("tm_provider_v2", "");
-        tvProv.setText(prov.isEmpty() ? "DISPOSABLE ADDRESS" : "DISPOSABLE ADDRESS  •  " + prov.toUpperCase(Locale.US));
-        tvProv.setTextColor(pal.textMuted);
-        tvProv.setTextSize(10.5f);
-        tvProv.setLetterSpacing(0.06f);
-        addrCard.addView(tvProv);
+
+        TextView tvAddrLbl = new TextView(this);
+        tvAddrLbl.setText("ACTIVE INBOX ADDRESS  •  TAP TO COPY");
+        tvAddrLbl.setTextColor(pal.textMuted);
+        tvAddrLbl.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        tvAddrLbl.setTextSize(9.5f);
+        tvAddrLbl.setLetterSpacing(0.08f);
+        addrCard.addView(tvAddrLbl);
 
         TextView tvEmail = new TextView(this);
-        String savedEmail = prefs.getString("tm_addr_v2", "");
-        tvEmail.setText(savedEmail.isEmpty() ? "Generating unique address..." : savedEmail);
+        String savedEmail = prefs.getString("tm_addr_v3", "");
+        tvEmail.setText(savedEmail.isEmpty() ? "Generating inbox..." : savedEmail);
         tvEmail.setTextColor(pal.textPrimary);
         tvEmail.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
-        tvEmail.setTextSize(14.5f);
-        tvEmail.setPadding(0, dp(4), 0, dp(10));
-        addrCard.addView(tvEmail);
+        tvEmail.setTextSize(14f);
+        tvEmail.setSingleLine(true);
+        tvEmail.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        tvEmail.setPadding(dp(12), dp(10), dp(12), dp(10));
+        tvEmail.setBackground(makeGlassDrawable(pal.inputTop, pal.inputBot, pal.inputRim, 11, 1));
+        LinearLayout.LayoutParams emLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        emLp.setMargins(0, dp(6), 0, dp(10));
+        addrCard.addView(tvEmail, emLp);
 
-        LinearLayout btnRow = new LinearLayout(this);
-        btnRow.setOrientation(LinearLayout.HORIZONTAL);
-
-        Button btnCopy = createPrimaryButton("Copy Address", IC_COPY);
-        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(0, dp(38), 1f);
-        cLp.setMargins(0, 0, dp(8), 0);
-        btnCopy.setOnClickListener(v -> {
-            String em = prefs.getString("tm_addr_v2", "");
+        Runnable copyEmailAction = () -> {
+            String em = prefs.getString("tm_addr_v3", "");
             if (!em.isEmpty()) {
                 ClipboardManager cb = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
                 if (cb != null) {
@@ -1887,24 +1990,47 @@ public class MainActivity extends AppCompatActivity {
                     Toast.makeText(this, "Copied: " + em, Toast.LENGTH_SHORT).show();
                 }
             }
-        });
-        btnRow.addView(btnCopy, cLp);
+        };
+        tvEmail.setOnClickListener(v -> copyEmailAction.run());
 
-        Button btnNew = createSecondaryButton("New Email", IC_RELOAD);
-        btnRow.addView(btnNew, new LinearLayout.LayoutParams(0, dp(38), 1f));
+        // Compact 3-Action Bar: Copy | New | Switch Server
+        LinearLayout btnRow = new LinearLayout(this);
+        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+
+        Button btnCopy = createPrimaryButton("Copy", IC_COPY);
+        btnCopy.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams b1Lp = new LinearLayout.LayoutParams(0, dp(36), 1f);
+        b1Lp.setMargins(0, 0, dp(6), 0);
+        btnCopy.setOnClickListener(v -> copyEmailAction.run());
+        btnRow.addView(btnCopy, b1Lp);
+
+        Button btnNew = createSecondaryButton("New", IC_PLUS);
+        btnNew.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams b2Lp = new LinearLayout.LayoutParams(0, dp(36), 1f);
+        b2Lp.setMargins(0, 0, dp(6), 0);
+        btnRow.addView(btnNew, b2Lp);
+
+        Button btnSwitch = createSecondaryButton("Switch", IC_GLOBE);
+        btnSwitch.setGravity(Gravity.CENTER);
+        btnRow.addView(btnSwitch, new LinearLayout.LayoutParams(0, dp(36), 1f));
+
         addrCard.addView(btnRow);
         outer.addView(addrCard);
 
+        // Inbox Section Label + Count
         LinearLayout inboxHdr = new LinearLayout(this);
         inboxHdr.setOrientation(LinearLayout.HORIZONTAL);
         inboxHdr.setGravity(Gravity.CENTER_VERTICAL);
         inboxHdr.setPadding(dp(2), dp(2), dp(2), dp(8));
 
-        TextView tvInboxLbl = makeSectionLabel("LIVE INBOX (OTPs & LINKS)");
+        TextView tvInboxLbl = makeSectionLabel("INBOX MESSAGES");
         inboxHdr.addView(tvInboxLbl, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        Button btnRefresh = createSecondaryButton("Refresh", IC_RELOAD);
-        inboxHdr.addView(btnRefresh, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34)));
+        TextView tvInboxStatus = new TextView(this);
+        tvInboxStatus.setText("Tap refresh to check");
+        tvInboxStatus.setTextColor(pal.textMuted);
+        tvInboxStatus.setTextSize(11f);
+        inboxHdr.addView(tvInboxStatus);
         outer.addView(inboxHdr);
 
         ScrollView scInbox = new ScrollView(this);
@@ -1914,12 +2040,23 @@ public class MainActivity extends AppCompatActivity {
         scInbox.addView(inboxContainer);
         outer.addView(scInbox, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        Runnable refreshAction = () -> fetchTempMailInbox(tvEmail, tvProv, inboxContainer);
-        btnRefresh.setOnClickListener(v -> refreshAction.run());
-        btnNew.setOnClickListener(v -> createFreshTempMailAccount(tvEmail, tvProv, inboxContainer));
+        Runnable refreshAction = () -> fetchTempMailInbox(tvEmail, tvProvBadge, tvInboxStatus, inboxContainer);
+        btnHdrRefresh.setOnClickListener(v -> { pulseButton(v); refreshAction.run(); });
+        btnNew.setOnClickListener(v -> createFreshTempMailAccount(null, tvEmail, tvProvBadge, tvInboxStatus, inboxContainer));
+        btnSwitch.setOnClickListener(v -> {
+            String cur = prefs.getString("tm_provider_v3", "mail.tm");
+            int nextIdx = 0;
+            for (int i = 0; i < TM_PROVIDERS.length; i++) {
+                if (TM_PROVIDERS[i].equals(cur)) {
+                    nextIdx = (i + 1) % TM_PROVIDERS.length;
+                    break;
+                }
+            }
+            createFreshTempMailAccount(TM_PROVIDERS[nextIdx], tvEmail, tvProvBadge, tvInboxStatus, inboxContainer);
+        });
 
-        if (savedEmail.isEmpty() || prefs.getString("tm_token_v2", "").isEmpty()) {
-            createFreshTempMailAccount(tvEmail, tvProv, inboxContainer);
+        if (savedEmail.isEmpty() || prefs.getString("tm_token_v3", "").isEmpty()) {
+            createFreshTempMailAccount(null, tvEmail, tvProvBadge, tvInboxStatus, inboxContainer);
         } else {
             refreshAction.run();
         }
@@ -1927,15 +2064,18 @@ public class MainActivity extends AppCompatActivity {
         showGlassModal(dialog, outer, true);
     }
 
-    private String httpMailApi(String urlStr, String method, String jsonBody, String bearerToken) throws Exception {
+    private String httpMailApi(String urlStr, String method, String jsonBody, String bearerToken, String cookieHeader) throws Exception {
         HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
         conn.setRequestMethod(method);
-        conn.setConnectTimeout(7000);
-        conn.setReadTimeout(9000);
+        conn.setConnectTimeout(9000);
+        conn.setReadTimeout(11000);
         conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0.0.0 Mobile Safari/537.36");
         conn.setRequestProperty("Accept", "application/json");
         if (bearerToken != null && !bearerToken.isEmpty()) {
             conn.setRequestProperty("Authorization", "Bearer " + bearerToken);
+        }
+        if (cookieHeader != null && !cookieHeader.isEmpty()) {
+            conn.setRequestProperty("Cookie", cookieHeader);
         }
         if (jsonBody != null) {
             conn.setDoOutput(true);
@@ -1958,140 +2098,159 @@ public class MainActivity extends AppCompatActivity {
         return sb.toString();
     }
 
-    private void createFreshTempMailAccount(TextView tvEmail, TextView tvProv, LinearLayout inboxContainer) {
+    private boolean tryCreateMailTmFamily(String providerName, String baseUrl,
+                                          TextView tvEmail, TextView tvProvBadge,
+                                          TextView tvInboxStatus, LinearLayout inboxContainer) {
+        try {
+            String domStr = httpMailApi(baseUrl + "/domains?page=1", "GET", null, null, null);
+            JSONArray arr = extractJsonList(domStr);
+            List<String> activeDomains = new ArrayList<>();
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject d = arr.getJSONObject(i);
+                if (d.optBoolean("isActive", true)) {
+                    String dom = d.optString("domain", "");
+                    if (!dom.isEmpty()) activeDomains.add(dom);
+                }
+            }
+            if (activeDomains.isEmpty()) return false;
+
+            Random rnd = new Random();
+            String domain = activeDomains.get(rnd.nextInt(activeDomains.size()));
+            String chars = "abcdefghijklmnopqrstuvwxyz0123456789";
+            StringBuilder user = new StringBuilder("nv");
+            for (int k = 0; k < 9; k++) user.append(chars.charAt(rnd.nextInt(chars.length())));
+            String email = user + "@" + domain;
+            String pass = "Nv!" + (100000 + rnd.nextInt(899999)) + "aZ";
+
+            JSONObject creds = new JSONObject();
+            creds.put("address", email);
+            creds.put("password", pass);
+
+            httpMailApi(baseUrl + "/accounts", "POST", creds.toString(), null, null);
+            String tokJson = httpMailApi(baseUrl + "/token", "POST", creds.toString(), null, null);
+            String token = new JSONObject(tokJson).getString("token");
+            saveTempMailSession(providerName, email, token, tvEmail, tvProvBadge, tvInboxStatus, inboxContainer);
+            return true;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private boolean tryCreateGuerrillaAccount(TextView tvEmail, TextView tvProvBadge,
+                                              TextView tvInboxStatus, LinearLayout inboxContainer) {
+        try {
+            String res = httpMailApi(
+                    "https://api.guerrillamail.com/ajax.php?f=get_email_address&lang=en&ip=127.0.0.1&agent=Mozilla_NOVA",
+                    "GET", null, null, null);
+            JSONObject obj = new JSONObject(res);
+            String rawEmail = obj.getString("email_addr");
+            String sid = obj.getString("sid_token");
+            int at = rawEmail.indexOf('@');
+            String localPart = at > 0 ? rawEmail.substring(0, at) : rawEmail;
+            String altDomain = GUERRILLA_ALT_DOMAINS[new Random().nextInt(GUERRILLA_ALT_DOMAINS.length)];
+            String displayEmail = localPart + "@" + altDomain;
+            saveTempMailSession("guerrillamail", displayEmail, sid, tvEmail, tvProvBadge, tvInboxStatus, inboxContainer);
+            return true;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private void createFreshTempMailAccount(String preferredProvider,
+                                            TextView tvEmail, TextView tvProvBadge,
+                                            TextView tvInboxStatus, LinearLayout inboxContainer) {
         uiHandler.post(() -> {
-            tvEmail.setText("Connecting to mail server...");
+            tvEmail.setText("Connecting to server...");
+            tvInboxStatus.setText("Creating inbox...");
             inboxContainer.removeAllViews();
         });
+
         BG_EXECUTOR.submit(() -> {
-            try {
-                String res = httpMailApi("https://api.tempmail.lol/v2/inbox/create", "POST", "{}", null);
-                JSONObject obj = new JSONObject(res);
-                saveTempMailSession("tempmail.lol", obj.getString("address"), obj.getString("token"), tvEmail, tvProv, inboxContainer);
-                return;
-            } catch (Exception ignored) {}
-
-            String[] bases = {"https://api.mail.tm", "https://api.mail.gw"};
-            String[] names = {"mail.tm", "mail.gw"};
-            for (int i = 0; i < bases.length; i++) {
-                try {
-                    String domStr = httpMailApi(bases[i] + "/domains", "GET", null, null).trim();
-                    JSONArray arr = domStr.startsWith("[")
-                            ? new JSONArray(domStr)
-                            : new JSONObject(domStr).getJSONArray("hydra:member");
-                    String domain = arr.getJSONObject(0).getString("domain");
-
-                    String chars = "abcdefghijklmnopqrstuvwxyz0123456789";
-                    Random rnd = new Random();
-                    StringBuilder user = new StringBuilder("nv");
-                    for (int k = 0; k < 9; k++) user.append(chars.charAt(rnd.nextInt(chars.length())));
-                    String email = user + "@" + domain;
-                    String pass = "Nv!" + (100000 + rnd.nextInt(899999)) + "aZ";
-
-                    JSONObject creds = new JSONObject();
-                    creds.put("address", email);
-                    creds.put("password", pass);
-
-                    httpMailApi(bases[i] + "/accounts", "POST", creds.toString(), null);
-                    String tokJson = httpMailApi(bases[i] + "/token", "POST", creds.toString(), null);
-                    saveTempMailSession(names[i], email, new JSONObject(tokJson).getString("token"), tvEmail, tvProv, inboxContainer);
-                    return;
-                } catch (Exception ignored) {}
+            List<String> order = new ArrayList<>();
+            if (preferredProvider != null) order.add(preferredProvider);
+            for (String p : TM_PROVIDERS) {
+                if (!order.contains(p)) order.add(p);
             }
 
-            try {
-                String res = httpMailApi("https://api.guerrillamail.com/ajax.php?f=get_email_address&lang=en", "GET", null, null);
-                JSONObject obj = new JSONObject(res);
-                saveTempMailSession("guerrillamail", obj.getString("email_addr"), obj.getString("sid_token"), tvEmail, tvProv, inboxContainer);
-                return;
-            } catch (Exception ignored) {}
+            for (String prov : order) {
+                boolean ok = false;
+                if ("mail.tm".equals(prov)) {
+                    ok = tryCreateMailTmFamily("mail.tm", "https://api.mail.tm", tvEmail, tvProvBadge, tvInboxStatus, inboxContainer);
+                } else if ("mail.gw".equals(prov)) {
+                    ok = tryCreateMailTmFamily("mail.gw", "https://api.mail.gw", tvEmail, tvProvBadge, tvInboxStatus, inboxContainer);
+                } else if ("guerrillamail".equals(prov)) {
+                    ok = tryCreateGuerrillaAccount(tvEmail, tvProvBadge, tvInboxStatus, inboxContainer);
+                }
+                if (ok) return;
+            }
 
             uiHandler.post(() -> {
-                tvEmail.setText("Servers busy — tap New Email");
-                tvProv.setText("CONNECTION FAILED");
+                tvEmail.setText("Servers busy — tap New");
+                tvProvBadge.setText("OFFLINE");
+                tvInboxStatus.setText("Connection failed");
             });
         });
     }
 
     private void saveTempMailSession(String provider, String email, String token,
-                                     TextView tvEmail, TextView tvProv, LinearLayout inboxContainer) {
+                                     TextView tvEmail, TextView tvProvBadge,
+                                     TextView tvInboxStatus, LinearLayout inboxContainer) {
         prefs.edit()
-            .putString("tm_provider_v2", provider)
-            .putString("tm_addr_v2", email)
-            .putString("tm_token_v2", token)
+            .putString("tm_provider_v3", provider)
+            .putString("tm_addr_v3", email)
+            .putString("tm_token_v3", token)
             .apply();
         uiHandler.post(() -> {
             tvEmail.setText(email);
-            tvProv.setText("DISPOSABLE ADDRESS  •  " + provider.toUpperCase(Locale.US));
-            fetchTempMailInbox(tvEmail, tvProv, inboxContainer);
+            tvProvBadge.setText(provider.toUpperCase(Locale.US));
+            fetchTempMailInbox(tvEmail, tvProvBadge, tvInboxStatus, inboxContainer);
         });
     }
 
-    private void fetchTempMailInbox(TextView tvEmail, TextView tvProv, LinearLayout inboxContainer) {
-        StudioPalette pal = getPalette();
-        String provider = prefs.getString("tm_provider_v2", "tempmail.lol");
-        String token = prefs.getString("tm_token_v2", "");
+    private void fetchTempMailInbox(TextView tvEmail, TextView tvProvBadge,
+                                    TextView tvInboxStatus, LinearLayout inboxContainer) {
+        String provider = prefs.getString("tm_provider_v3", "mail.tm");
+        String token = prefs.getString("tm_token_v3", "");
         if (token.isEmpty()) return;
 
-        uiHandler.post(() -> {
-            inboxContainer.removeAllViews();
-            TextView tvLoad = new TextView(this);
-            tvLoad.setText("Refreshing inbox...");
-            tvLoad.setTextColor(pal.textMuted);
-            tvLoad.setTextSize(12.5f);
-            tvLoad.setPadding(dp(6), dp(10), dp(6), dp(10));
-            inboxContainer.addView(tvLoad);
-        });
+        uiHandler.post(() -> tvInboxStatus.setText("Checking..."));
 
         BG_EXECUTOR.submit(() -> {
             try {
                 final List<TempMailItem> items = new ArrayList<>();
-                if ("tempmail.lol".equals(provider)) {
-                    String res = httpMailApi("https://api.tempmail.lol/v2/inbox?token=" + Uri.encode(token), "GET", null, null);
-                    JSONObject obj = new JSONObject(res);
-                    if (obj.optBoolean("expired", false)) throw new IOException("EXPIRED");
-                    JSONArray arr = obj.optJSONArray("emails");
-                    if (arr != null) {
-                        for (int i = 0; i < arr.length(); i++) {
-                            JSONObject m = arr.getJSONObject(i);
-                            TempMailItem item = new TempMailItem();
-                            item.id = String.valueOf(i);
-                            item.subject = m.optString("subject", "(No Subject)");
-                            item.from = m.optString("from", "Sender");
-                            String plain = m.optString("body", "");
-                            if (plain.isEmpty()) plain = stripHtml(m.optString("html", ""));
-                            item.inlineBody = plain;
-                            item.excerpt = plain.length() > 90 ? plain.substring(0, 90).replace('\n', ' ') + "..." : plain.replace('\n', ' ');
-                            items.add(item);
-                        }
-                    }
-                } else if ("guerrillamail".equals(provider)) {
-                    String res = httpMailApi("https://api.guerrillamail.com/ajax.php?f=get_email_list&offset=0&sid_token=" + Uri.encode(token), "GET", null, null);
+                if ("guerrillamail".equals(provider)) {
+                    String cookie = "PHPSESSID=" + token;
+                    String res = httpMailApi(
+                            "https://api.guerrillamail.com/ajax.php?f=get_email_list&offset=0&ip=127.0.0.1&agent=Mozilla_NOVA&sid_token=" + Uri.encode(token),
+                            "GET", null, null, cookie);
                     JSONArray list = new JSONObject(res).optJSONArray("list");
                     if (list != null) {
                         for (int i = 0; i < list.length(); i++) {
                             JSONObject m = list.getJSONObject(i);
+                            String mailId = m.optString("mail_id", "");
+                            String from = m.optString("mail_from", "Sender");
+                            if ("1".equals(mailId) && from.contains("guerrillamail")) continue;
                             TempMailItem item = new TempMailItem();
-                            item.id = m.optString("mail_id");
-                            item.subject = m.optString("mail_subject", "(No Subject)");
-                            item.from = m.optString("mail_from", "Sender");
-                            item.excerpt = m.optString("mail_excerpt", "");
+                            item.id = mailId;
+                            item.subject = cleanEmailText(m.optString("mail_subject", "(No Subject)"));
+                            if (item.subject.isEmpty()) item.subject = "(No Subject)";
+                            item.from = from;
+                            item.excerpt = makeSingleLineExcerpt(m.optString("mail_excerpt", ""));
                             items.add(item);
                         }
                     }
                 } else {
                     String base = "mail.gw".equals(provider) ? "https://api.mail.gw" : "https://api.mail.tm";
-                    String res = httpMailApi(base + "/messages", "GET", null, token).trim();
-                    JSONArray msgs = res.startsWith("[")
-                            ? new JSONArray(res)
-                            : new JSONObject(res).getJSONArray("hydra:member");
+                    String res = httpMailApi(base + "/messages", "GET", null, token, null);
+                    JSONArray msgs = extractJsonList(res);
                     for (int i = 0; i < msgs.length(); i++) {
                         JSONObject m = msgs.getJSONObject(i);
                         TempMailItem item = new TempMailItem();
                         item.id = m.getString("id");
-                        item.subject = m.optString("subject", "(No Subject)");
+                        item.subject = cleanEmailText(m.optString("subject", "(No Subject)"));
+                        if (item.subject.isEmpty()) item.subject = "(No Subject)";
                         item.from = m.has("from") ? m.getJSONObject("from").optString("address", "Sender") : "Sender";
-                        item.excerpt = m.optString("intro", "");
+                        item.excerpt = makeSingleLineExcerpt(m.optString("intro", ""));
                         items.add(item);
                     }
                 }
@@ -2099,31 +2258,73 @@ public class MainActivity extends AppCompatActivity {
                 uiHandler.post(() -> {
                     StudioPalette p = getPalette();
                     inboxContainer.removeAllViews();
+                    tvInboxStatus.setText(items.size() + (items.size() == 1 ? " message" : " messages"));
+
                     if (items.isEmpty()) {
                         LinearLayout empty = createGlassCard();
                         TextView tvE = new TextView(this);
-                        tvE.setText("Inbox is empty.\nCopy your address above, use it on a signup form, and tap Refresh to read OTPs or verification links.");
+                        tvE.setText("Waiting for incoming messages.\n\nCopy your address above, submit it on a signup form, then tap the refresh icon. If a strict website rejects the domain, tap Switch to try another server.");
                         tvE.setTextColor(p.textSecondary);
                         tvE.setTextSize(12.2f);
+                        tvE.setLineSpacing(dp(2), 1f);
                         empty.addView(tvE);
                         inboxContainer.addView(empty);
                         return;
                     }
+
                     for (TempMailItem m : items) {
                         LinearLayout card = createGlassCard();
+
+                        LinearLayout topRow = new LinearLayout(this);
+                        topRow.setOrientation(LinearLayout.HORIZONTAL);
+                        topRow.setGravity(Gravity.CENTER_VERTICAL);
+
                         TextView tvS = new TextView(this);
                         tvS.setText(m.subject);
                         tvS.setTextColor(p.textPrimary);
                         tvS.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
                         tvS.setTextSize(13.5f);
-                        card.addView(tvS);
+                        tvS.setSingleLine(true);
+                        tvS.setEllipsize(TextUtils.TruncateAt.END);
+                        topRow.addView(tvS, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-                        TextView tvF = new TextView(this);
-                        tvF.setText("From: " + m.from + (m.excerpt.isEmpty() ? "" : "\n" + m.excerpt));
-                        tvF.setTextColor(p.textSecondary);
-                        tvF.setTextSize(11.5f);
-                        tvF.setPadding(0, dp(3), 0, 0);
-                        card.addView(tvF);
+                        String inlineOtp = extractOtpCode(m.subject + " " + m.excerpt);
+                        if (inlineOtp != null) {
+                            TextView tvOtp = new TextView(this);
+                            tvOtp.setText("OTP " + inlineOtp);
+                            tvOtp.setTextColor(Color.parseColor(p.statusSuccessHex));
+                            tvOtp.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+                            tvOtp.setTextSize(10f);
+                            tvOtp.setPadding(dp(7), dp(2), dp(7), dp(2));
+                            tvOtp.setBackground(makeGlassDrawable(
+                                    Color.parseColor("#2034D399"), Color.parseColor("#1034D399"),
+                                    Color.parseColor("#4434D399"), 7, 1));
+                            LinearLayout.LayoutParams otpLp = new LinearLayout.LayoutParams(
+                                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                            otpLp.setMargins(dp(8), 0, 0, 0);
+                            topRow.addView(tvOtp, otpLp);
+                        }
+                        card.addView(topRow);
+
+                        TextView tvFrom = new TextView(this);
+                        tvFrom.setText(m.from);
+                        tvFrom.setTextColor(p.textMuted);
+                        tvFrom.setTextSize(11.5f);
+                        tvFrom.setSingleLine(true);
+                        tvFrom.setEllipsize(TextUtils.TruncateAt.END);
+                        tvFrom.setPadding(0, dp(3), 0, 0);
+                        card.addView(tvFrom);
+
+                        if (m.excerpt != null && !m.excerpt.isEmpty()) {
+                            TextView tvEx = new TextView(this);
+                            tvEx.setText(m.excerpt);
+                            tvEx.setTextColor(p.textSecondary);
+                            tvEx.setTextSize(12f);
+                            tvEx.setMaxLines(2);
+                            tvEx.setEllipsize(TextUtils.TruncateAt.END);
+                            tvEx.setPadding(0, dp(5), 0, 0);
+                            card.addView(tvEx);
+                        }
 
                         card.setOnClickListener(v -> openTempMailMessage(provider, m, token));
                         inboxContainer.addView(card);
@@ -2132,10 +2333,11 @@ public class MainActivity extends AppCompatActivity {
             } catch (Exception e) {
                 uiHandler.post(() -> {
                     StudioPalette p = getPalette();
+                    tvInboxStatus.setText("Session expired");
                     inboxContainer.removeAllViews();
                     LinearLayout err = createGlassCard();
                     TextView tvErr = new TextView(this);
-                    tvErr.setText("Session expired or server unavailable. Tap New Email to start a fresh mailbox.");
+                    tvErr.setText("Session expired or server unavailable. Tap New or Switch to open a fresh inbox.");
                     tvErr.setTextColor(Color.parseColor(p.statusWarnHex));
                     tvErr.setTextSize(12.2f);
                     err.addView(tvErr);
@@ -2145,75 +2347,164 @@ public class MainActivity extends AppCompatActivity {
         });
     }
 
-    private String stripHtml(String rawHtml) {
-        if (rawHtml == null || rawHtml.isEmpty()) return "";
-        return (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N
-                ? Html.fromHtml(rawHtml, Html.FROM_HTML_MODE_LEGACY).toString()
-                : Html.fromHtml(rawHtml).toString()).trim();
-    }
-
     private void openTempMailMessage(String provider, TempMailItem item, String token) {
-        if (item.inlineBody != null) {
+        if (item.inlineBody != null && !item.inlineBody.isEmpty()) {
             showTempMailReaderDialog(item.subject, item.from, item.inlineBody);
             return;
         }
+        Toast.makeText(this, "Opening message...", Toast.LENGTH_SHORT).show();
         BG_EXECUTOR.submit(() -> {
             try {
-                String bodyText;
+                String bodyText = "";
                 if ("guerrillamail".equals(provider)) {
-                    String res = httpMailApi("https://api.guerrillamail.com/ajax.php?f=fetch_email&email_id=" + Uri.encode(item.id) + "&sid_token=" + Uri.encode(token), "GET", null, null);
-                    bodyText = stripHtml(new JSONObject(res).optString("mail_body", ""));
+                    String cookie = "PHPSESSID=" + token;
+                    String res = httpMailApi(
+                            "https://api.guerrillamail.com/ajax.php?f=fetch_email&email_id=" + Uri.encode(item.id)
+                                    + "&ip=127.0.0.1&agent=Mozilla_NOVA&sid_token=" + Uri.encode(token),
+                            "GET", null, null, cookie).trim();
+                    if (!res.isEmpty() && res.charAt(0) == '{') {
+                        bodyText = cleanEmailText(new JSONObject(res).optString("mail_body", ""));
+                    }
+                    if (bodyText.isEmpty() && item.excerpt != null && !item.excerpt.isEmpty()) {
+                        bodyText = item.excerpt;
+                    }
                 } else {
                     String base = "mail.gw".equals(provider) ? "https://api.mail.gw" : "https://api.mail.tm";
-                    String res = httpMailApi(base + "/messages/" + item.id, "GET", null, token);
+                    String res = httpMailApi(base + "/messages/" + Uri.encode(item.id), "GET", null, token, null);
                     JSONObject obj = new JSONObject(res);
-                    bodyText = obj.optString("text", "");
-                    if (bodyText.isEmpty() && obj.has("html")) bodyText = stripHtml(obj.optString("html", ""));
+                    String plain = obj.optString("text", "");
+                    if (!plain.isEmpty() && !"null".equals(plain)) {
+                        bodyText = cleanEmailText(plain);
+                    } else if (obj.has("html")) {
+                        Object hObj = obj.opt("html");
+                        if (hObj instanceof JSONArray && ((JSONArray) hObj).length() > 0) {
+                            bodyText = cleanEmailText(((JSONArray) hObj).optString(0, ""));
+                        } else if (hObj != null) {
+                            bodyText = cleanEmailText(String.valueOf(hObj));
+                        }
+                    }
                 }
-                final String finalBody = bodyText.isEmpty() ? "(Empty message)" : bodyText.trim();
+                final String finalBody = bodyText.isEmpty()
+                        ? (item.excerpt != null && !item.excerpt.isEmpty() ? item.excerpt : "(Empty message)")
+                        : bodyText;
+                item.inlineBody = finalBody;
                 uiHandler.post(() -> showTempMailReaderDialog(item.subject, item.from, finalBody));
             } catch (Exception e) {
-                uiHandler.post(() -> Toast.makeText(this, "Could not load message body", Toast.LENGTH_SHORT).show());
+                uiHandler.post(() -> {
+                    if (item.excerpt != null && !item.excerpt.isEmpty()) {
+                        showTempMailReaderDialog(item.subject, item.from, item.excerpt);
+                    } else {
+                        Toast.makeText(this, "Message expired — refresh inbox", Toast.LENGTH_SHORT).show();
+                    }
+                });
             }
         });
     }
 
     private void showTempMailReaderDialog(String subject, String from, String bodyText) {
-        String detectedOtp = null;
-        Matcher matcher = Pattern.compile("\\b(\\d{4,8})\\b").matcher(bodyText);
-        if (matcher.find()) detectedOtp = matcher.group(1);
-        final String otpCode = detectedOtp;
+        StudioPalette pal = getPalette();
+        final String otpCode = extractOtpCode(bodyText);
 
-        AlertDialog.Builder b = new AlertDialog.Builder(this)
-            .setTitle(subject)
-            .setMessage("From: " + from + "\n\n" + bodyText)
-            .setNegativeButton("Close", null);
+        Dialog dialog = new Dialog(this);
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+
+        LinearLayout outer = createModalOuterContainer();
+        outer.addView(createModalHeader("Message", IC_MAIL, dialog::dismiss));
+
+        LinearLayout metaCard = createGlassCard();
+        TextView tvSub = new TextView(this);
+        tvSub.setText(subject);
+        tvSub.setTextColor(pal.textPrimary);
+        tvSub.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        tvSub.setTextSize(15f);
+        metaCard.addView(tvSub);
+
+        TextView tvFrom = new TextView(this);
+        tvFrom.setText("From: " + from);
+        tvFrom.setTextColor(pal.textMuted);
+        tvFrom.setTextSize(12f);
+        tvFrom.setPadding(0, dp(4), 0, 0);
+        metaCard.addView(tvFrom);
+        outer.addView(metaCard);
 
         if (otpCode != null) {
-            b.setPositiveButton("Copy Code (" + otpCode + ")", (d, w) -> {
+            LinearLayout otpCard = createGlassCard();
+            LinearLayout otpRow = new LinearLayout(this);
+            otpRow.setOrientation(LinearLayout.HORIZONTAL);
+            otpRow.setGravity(Gravity.CENTER_VERTICAL);
+
+            LinearLayout otpLeft = new LinearLayout(this);
+            otpLeft.setOrientation(LinearLayout.VERTICAL);
+
+            TextView tvOtpLbl = new TextView(this);
+            tvOtpLbl.setText("VERIFICATION CODE");
+            tvOtpLbl.setTextColor(pal.textMuted);
+            tvOtpLbl.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+            tvOtpLbl.setTextSize(9.5f);
+            tvOtpLbl.setLetterSpacing(0.08f);
+            otpLeft.addView(tvOtpLbl);
+
+            TextView tvOtpVal = new TextView(this);
+            tvOtpVal.setText(otpCode);
+            tvOtpVal.setTextColor(Color.parseColor(pal.statusSuccessHex));
+            tvOtpVal.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+            tvOtpVal.setTextSize(22f);
+            tvOtpVal.setLetterSpacing(0.14f);
+            otpLeft.addView(tvOtpVal);
+
+            otpRow.addView(otpLeft, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            Button btnCopyOtp = createPrimaryButton("Copy Code", IC_COPY);
+            btnCopyOtp.setOnClickListener(v -> {
                 ClipboardManager cb = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
                 if (cb != null) {
-                    cb.setPrimaryClip(ClipData.newPlainText("OTP Code", otpCode));
+                    cb.setPrimaryClip(ClipData.newPlainText("Verification Code", otpCode));
                     Toast.makeText(this, "Code copied: " + otpCode, Toast.LENGTH_SHORT).show();
                 }
             });
-            b.setNeutralButton("Copy Full Text", (d, w) -> {
-                ClipboardManager cb = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-                if (cb != null) {
-                    cb.setPrimaryClip(ClipData.newPlainText("Temp Mail", bodyText));
-                    Toast.makeText(this, "Message copied", Toast.LENGTH_SHORT).show();
-                }
-            });
-        } else {
-            b.setPositiveButton("Copy Text", (d, w) -> {
-                ClipboardManager cb = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-                if (cb != null) {
-                    cb.setPrimaryClip(ClipData.newPlainText("Temp Mail", bodyText));
-                    Toast.makeText(this, "Message copied", Toast.LENGTH_SHORT).show();
-                }
-            });
+            otpRow.addView(btnCopyOtp, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(38)));
+            otpCard.addView(otpRow);
+            outer.addView(otpCard);
         }
-        b.show();
+
+        ScrollView scBody = new ScrollView(this);
+        scBody.setVerticalScrollBarEnabled(false);
+        LinearLayout bodyCard = createGlassCard();
+        TextView tvBody = new TextView(this);
+        tvBody.setText(bodyText);
+        tvBody.setTextColor(pal.textSecondary);
+        tvBody.setTextSize(13.5f);
+        tvBody.setLineSpacing(dp(3), 1f);
+        tvBody.setTextIsSelectable(true);
+        bodyCard.addView(tvBody);
+        scBody.addView(bodyCard);
+        outer.addView(scBody, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        LinearLayout footRow = new LinearLayout(this);
+        footRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams fLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        fLp.setMargins(0, dp(8), 0, 0);
+
+        Button btnCopyAll = createSecondaryButton("Copy Full Text", IC_COPY);
+        btnCopyAll.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(0, dp(39), 1f);
+        cLp.setMargins(0, 0, dp(8), 0);
+        btnCopyAll.setOnClickListener(v -> {
+            ClipboardManager cb = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cb != null) {
+                cb.setPrimaryClip(ClipData.newPlainText("Temp Mail", bodyText));
+                Toast.makeText(this, "Message copied", Toast.LENGTH_SHORT).show();
+            }
+        });
+        footRow.addView(btnCopyAll, cLp);
+
+        Button btnDone = createSecondaryButton("Close", 0);
+        btnDone.setOnClickListener(v -> dialog.dismiss());
+        footRow.addView(btnDone, new LinearLayout.LayoutParams(dp(96), dp(39)));
+
+        outer.addView(footRow, fLp);
+        showGlassModal(dialog, outer, true);
     }
 
     // =========================================================================
@@ -3417,7 +3708,7 @@ public class MainActivity extends AppCompatActivity {
             pushLiveStatsToHomeAndShield();
         } else {
             etUrl.setText(url);
-            updateShieldToolbarIcon(!url.startsWith("https://"));
+            updateShieldToolbarIcon(!url.startsWith("https://") && !"about:blank".equals(url));
             animateBarsToDp(46);
         }
     }
@@ -3531,7 +3822,7 @@ public class MainActivity extends AppCompatActivity {
                         animateBarsToDp(54);
                     } else {
                         etUrl.setText(url);
-                        updateShieldToolbarIcon(!url.startsWith("https://"));
+                        updateShieldToolbarIcon(!url.startsWith("https://") && !"about:blank".equals(url));
                         animateBarsToDp(46);
                     }
                     progressBar.setVisibility(View.VISIBLE);

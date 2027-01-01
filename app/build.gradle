@@ -10,13 +10,35 @@ android {
         applicationId "com.nova.browser"
         minSdk 24
         targetSdk 34
-        versionCode((System.getenv("GITHUB_RUN_NUMBER") ?: "48").toInteger())
-        versionName "4.8"
+        versionCode((System.getenv("GITHUB_RUN_NUMBER") ?: "49").toInteger())
+        versionName "4.9"
+    }
+
+    signingConfigs {
+        novaPersistent {
+            def ksPath = System.getenv("NOVA_KEYSTORE_PATH")
+            if (ksPath != null && new File(ksPath).exists()) {
+                storeFile file(ksPath)
+                storePassword System.getenv("NOVA_KEYSTORE_PASSWORD") ?: "novabrowser2027"
+                keyAlias System.getenv("NOVA_KEY_ALIAS") ?: "nova"
+                keyPassword System.getenv("NOVA_KEY_PASSWORD") ?: "novabrowser2027"
+            }
+        }
     }
 
     buildTypes {
+        debug {
+            def ksPath = System.getenv("NOVA_KEYSTORE_PATH")
+            if (ksPath != null && new File(ksPath).exists()) {
+                signingConfig signingConfigs.novaPersistent
+            }
+        }
         release {
             minifyEnabled false
+            def ksPath = System.getenv("NOVA_KEYSTORE_PATH")
+            if (ksPath != null && new File(ksPath).exists()) {
+                signingConfig signingConfigs.novaPersistent
+            }
         }
     }
 
