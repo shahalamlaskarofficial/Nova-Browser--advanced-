@@ -1,196 +1,209 @@
 <div align="center">
 
-<img src="app/src/main/res/drawable/ping.png" alt="NOVA Browser Logo" width="120" height="120" />
+<img src="app/src/main/res/drawable/ping.png" alt="NOVA Browser Logo" width="128" height="128" />
 
 # NOVA Browser
 
-### Ultra-Low RAM, Privacy-First Android Browser — v5.6 Apex Edition
+### Fast, Featherweight, Ad-Free Android Browser — Built for Everyday Speed
 
 <p>
   <a href="https://github.com/shahalamlaskarofficial/Nova-Browser--advanced-/releases/latest">
     <img src="https://img.shields.io/github/v/release/shahalamlaskarofficial/Nova-Browser--advanced-?style=for-the-badge&logo=github&color=0A84FF&labelColor=0B0C0E" alt="Latest Release" />
   </a>
   <a href="https://github.com/shahalamlaskarofficial/Nova-Browser--advanced-/actions/workflows/build-apk.yml">
-    <img src="https://img.shields.io/github/actions/workflow/status/shahalamlaskarofficial/Nova-Browser--advanced-/build-apk.yml?style=for-the-badge&logo=githubactions&label=APK%20Build&labelColor=0B0C0E" alt="APK Build Status" />
+    <img src="https://img.shields.io/github/actions/workflow/status/shahalamlaskarofficial/Nova-Browser--advanced-/build-apk.yml?style=for-the-badge&logo=githubactions&label=APK%20Build&labelColor=0B0C0E" alt="Build Status" />
   </a>
   <a href="https://github.com/shahalamlaskarofficial/Nova-Browser--advanced-/releases">
     <img src="https://img.shields.io/github/downloads/shahalamlaskarofficial/Nova-Browser--advanced-/total?style=for-the-badge&logo=android&color=34D399&labelColor=0B0C0E" alt="Total Downloads" />
   </a>
   <a href="https://github.com/shahalamlaskarofficial/Nova-Browser--advanced-/stargazers">
-    <img src="https://img.shields.io/github/stars/shahalamlaskarofficial/Nova-Browser--advanced-?style=for-the-badge&logo=starship&color=F59E0B&labelColor=0B0C0E" alt="GitHub Stars" />
+    <img src="https://img.shields.io/github/stars/shahalamlaskarofficial/Nova-Browser--advanced-?style=for-the-badge&logo=starship&color=F59E0B&labelColor=0B0C0E" alt="Stars" />
   </a>
 </p>
 
 <p>
-  <img src="https://img.shields.io/badge/Android-7.0%2B%20(API%2024--34)-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android 7.0+" />
-  <img src="https://img.shields.io/badge/Java-17-ED8B00?style=flat-square&logo=openjdk&logoColor=white" alt="Java 17" />
-  <img src="https://img.shields.io/badge/Gradle-8.7-02303A?style=flat-square&logo=gradle&logoColor=white" alt="Gradle 8.7" />
-  <img src="https://img.shields.io/badge/Hard%20RAM%20Cap-15%20MB%20Heap-34D399?style=flat-square" alt="15 MB Hard RAM Cap" />
-  <img src="https://img.shields.io/badge/Shield%20v7-550%2C000%20Rules%20(Off--Heap)-0A84FF?style=flat-square&logo=adguard&logoColor=white" alt="550k Off-Heap Shield Rules" />
-  <img src="https://img.shields.io/badge/Updates-Direct%20In--App%20OTA-A78BFA?style=flat-square" alt="Direct In-App OTA" />
+  <img src="https://img.shields.io/badge/Version-v5.9%20Sovereign%20Polish-0A84FF?style=flat-square" alt="Version 5.9" />
+  <img src="https://img.shields.io/badge/Android-7.0%20to%2016-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android 7 to 16" />
+  <img src="https://img.shields.io/badge/Memory%20Cap-Under%2015%20MB-34D399?style=flat-square" alt="Under 15 MB RAM" />
+  <img src="https://img.shields.io/badge/Ad%20Blocker-Up%20to%205.5%20Lakh%20Rules-F43F5E?style=flat-square" alt="5.5 Lakh Rules" />
+  <img src="https://img.shields.io/badge/Trackers-0%20%2F%20432%20(Grade%20A)-10B981?style=flat-square" alt="Zero Trackers" />
 </p>
 
 <p>
-  <a href="#overview">Overview</a> &bull;
-  <a href="#key-features">Key Features</a> &bull;
-  <a href="#performance--memory-architecture">Architecture</a> &bull;
-  <a href="#download--install">Download APK</a> &bull;
-  <a href="#project-structure">Project Structure</a> &bull;
-  <a href="#developer--contact">Developer</a>
+  <a href="#why-switch-to-nova">Why NOVA?</a> &bull;
+  <a href="#visual-tour">Visual Tour</a> &bull;
+  <a href="#everything-nova-can-do">Features Explained Simply</a> &bull;
+  <a href="#how-nova-stays-fast--light">How It Stays Fast</a> &bull;
+  <a href="#download--install">Download</a>
 </p>
 
 </div>
 
 ---
 
-## Overview
+## Why Switch to NOVA?
 
-**NOVA Browser v5.6 — Apex Edition** is a lightweight, high-speed, daily-driver Android web browser built around a **Minimal Studio Liquid Glass UI**, a **strict 15 MB JVM heap governor**, an **off-heap memory-mapped ad-blocking engine supporting up to 550,000 rules**, a **4x parallel foreground download manager**, **built-in multi-engine Temp Mail**, and **direct in-app OTA updates**.
+Most mobile browsers eat hundreds of megabytes of RAM, flood your screen with ads and cookie pop-ups, track what you search, and force you to install separate apps just to read a PDF, play a downloaded video, or get a temporary email.
 
-Engineered to feel as responsive and effortless as Chrome and Safari while keeping memory usage minimal and zero developer tracking on-device.
+**NOVA Browser** puts all of those tools inside **one ~6 MB app** that opens in a split second, stays strictly under **15 MB of app memory**, blocks nearly **400,000+ ads and trackers**, and collects **zero data** about you.
 
----
-
-## Key Features
-
-### 1. Minimal Studio UI & Deep Customization Studio
-* **Dual Start Page Themes:** Choose between **NOVA Studio** (default minimalist dashboard) and the optional **iOS Safari Start Page** featuring a time-of-day greeting, frosted squircle Favorites, a live Privacy Report card, and Quick Access pills.
-* **Top or Bottom (Safari) Address Bar:** Switch between a classic top URL bar and a one-handed bottom Safari-style address bar right above the navigation dock.
-* **6 Studio Color Palettes:** **Obsidian Matte** (default), **AMOLED Carbon (Pure Black)**, **Nordic Slate**, **Warm Titanium**, **Forest Matte**, and **Minimal Paper (Light)**.
-* **6 Custom Accent Swatches:** Override highlights with **Auto**, **iOS Blue**, **Emerald**, **Amber**, **Rose**, or **Violet**.
-* **Zero-Rebuild In-Place Controls:** Toggle Start Page sections (**Header**, **Stats**, **Favorites**, **Quick Bar**), choose **Sharp / Rounded / Pill** corner geometry, switch between **4-Column** and **5-Column** shortcut grids, toggle **Auto-Hide Bars on Scroll**, pin custom websites via **Manage Custom Favorites**, and apply gallery wallpapers with **Soft / Med / Deep** dim control.
-* **Custom Vector Iconography & Adaptive Logo:** Every UI button is drawn natively via pre-compiled anti-aliased `Canvas` vector paths (`VectorIconDrawable`) with zero emoji clutter. Includes a precision Chrome × Safari-inspired Android Adaptive Icon (`@mipmap/ic_launcher_nova`) with Material You monochrome support.
-
-### 2. Daily-Driver Chrome × Safari Gestures & Core Capabilities
-* **Selectable Default Android Browser:** Registers `ACTION_VIEW` (`http`/`https`) intent filters with `singleTask` + `onNewIntent()` handling and a 1-tap **Set as Default Browser** shortcut in Settings so links from WhatsApp, Gmail, and Telegram open directly in NOVA.
-* **Native Pull-to-Refresh:** Pull down at the top of any webpage to reveal a frosted **Pull to Refresh / Release to Refresh** pill with zero extra library overhead.
-* **Horizontal Tab Swipe:** Swipe left or right directly across the address bar to cycle smoothly between open tabs.
-* **Smart Address Bar:** Includes a 1-tap **Quick-Clear (`×`)** button, a **Current-Page Quick Action Strip** (Copy Clean Link, Share, Clear) on focus, and a high-opacity floating autocomplete dropdown combining **Bookmarks**, **History**, and **live search suggestions**.
-* **Full-Screen 2-Column Visual Tab Switcher:** Hardware-accelerated embedded 120Hz overlay featuring live `RGB_565` website thumbnails, instant lightweight start-page cards, per-tab close animations, **Close All**, **Private Mode**, and **Reopen Closed Tab**.
-* **Full Web Compatibility:** Single and multi-file uploads (`onShowFileChooser`), true landscape fullscreen HTML5 video (`onShowCustomView`), `target="_blank"` tab handling, external app deep links (`intent://`, `upi://`, `whatsapp://`, `tel:`, `mailto:`), long-press menus for links (**Open in Background Tab**, **Open in New Tab**, **Copy Clean Link**, **Share**) and images (**Download Image**), **Force Dark Mode** for bright websites, and automatic session tab restore.
-
-### 3. NOVA Shield v7 (Off-Heap 550,000-Rule Ad & Tracker Blocker)
-* **3-Segment Protection Modes:** Switch smoothly in-place with a sliding pill between **Standard**, **Strict** (default), and **Extreme**.
-* **Up to 550,000 Unique Domains (0.0 MB JVM Heap):** Combines six live open-source lists—**HaGeZi Multi PRO**, **OISD Big**, **HaGeZi Multi Ultimate**, **StevenBlack Hosts**, **AdAway**, and **Peter Lowe's AdServers**—stored as a memory-mapped binary hash index (`nova_shield_v8.bin`).
-* **Media, Pop-Up & Privacy Modules:**
-  * **YouTube & Spotify Ad Filtering:** Strips `adPlacements` and `playerAds` from YouTube player JSON responses, auto-skips video ads, and filters Spotify web ad/telemetry endpoints.
-  * **Pop-Up & Interstitial Killer:** Debounced incremental `MutationObserver` removes ad overlays and scroll locks without causing layout lag.
-  * **UTM & Tracker Parameter Stripping:** Automatically cleans `utm_*`, `fbclid`, `gclid`, `si`, `igsh`, and other tracking tags from URLs.
-  * **Cookie Banner Hider & Anti-Fingerprinting:** Hides cookie consent banners, blocks `navigator.sendBeacon` trackers, and adds WebRTC leak & hardware spoofing in Extreme mode.
-  * **Custom Blocklist & Site Trust:** Block custom domains manually or allowlist specific websites with **Trust Site**.
-
-### 4. Strict 15 MB Hard RAM Guard & Ignition Cold-Start Engine
-* **Ignition Frame-1 Startup:** Renders native bars immediately on Frame 1, runs hash initialization off the UI thread, caches homepage HTML per configuration, and restores multi-tab sessions lazily as sleeping tabs so startup stays instant.
-* **3-Stage Active 15 MB RAM Governor (`enforceStrict15MbBudget`):**
-  1. **Stage 1 (`>= 11 MB` — Soft Trim):** Clears internal caches and background tab thumbnails.
-  2. **Stage 2 (`>= 13 MB` — Tab Hibernation):** Suspends inactive tabs (saving URL & title, clearing caches, unloading DOM, and waiving renderer priority) and releases wallpaper cache when browsing. Sleeping tabs wake seamlessly when tapped.
-  3. **Stage 3 (`>= 14 MB` — Hard 15 MB Ceiling):** Evicts inactive tabs to `closedTabs`, flushes active cache, and reclaims memory before opening new tabs.
-* **Verifiable Diagnostics:** Displays live **Cold Start (ms)**, **JVM Heap Used**, **Auto-Trims**, **Hibernated Tabs**, and **Evicted Tabs** inside the **Hard 15 MB RAM Guard** modal.
-
-### 5. NOVA 4x Turbo Download Manager
-* **4-Chunk Parallel 128 KB Streaming:** Probes server byte-range support via `HEAD` and splits eligible files across 4 concurrent threads for faster downloads.
-* **Persistent Foreground Service (`DownloadService`):** Runs with a live notification bar and `PARTIAL_WAKE_LOCK` so downloads continue uninterrupted in the background.
-* **Images, Blobs & Direct Links:** Captures in-memory `blob:` files via JS `FileReader`, decodes `data:` URLs natively, forwards cookies/referers, and exports directly to **`Downloads/NOVA Browser/`** via `MediaStore.Downloads` with a built-in category browser.
-
-### 6. Built-In 3-Engine Temp Mail & 4-Mode Page Bypass
-* **3-Engine Disposable Email:** Automatic failover across **Mail.tm → Mail.gw → Guerrilla Mail** (using cleaner alternate domains) with a 1-tap **Switch** server button, clean Liquid Glass reader (stripping `[OBJ]` placeholders), and an automatic **Verification Code** card with 1-tap OTP copy.
-* **4-Mode Login & Readability Bypass:**
-  1. Persistent Modal, Blur & Scroll Unlock
-  2. Reload via Google Referer (Fresh Session Cookies)
-  3. Per-Tab No-JavaScript Mode
-  4. Clean Reader Extractor
-
-### 7. Direct In-App OTA Updates, Onboarding & Zero-Tracking Terms
-* **Clickable Floating Update Pill & Patch Notes:** Automatically checks GitHub Releases using **4-layer verification** (baked `nova_build_tag`, `nova_build_number`/`versionCode`, release ID confirmation, and pre-install `getPackageArchiveInfo` archive check) to eliminate repeat-update loops. Tap the pill to view full formatted patch notes and install signed updates directly via `FileProvider`.
-* **Automatic Post-Update Cleanup:** Automatically deletes leftover downloaded `.apk` and `.tmp` installer files from cache and staging as soon as the new version launches.
-* **4-Step Interactive Studio Onboarding:** Features a custom animated `NovaOrbitalLogoView`, live Shield Mode selector, live Palette/Layout/Search Engine preview, and required acceptance of comprehensive, bullet-pointed **Terms & Conditions + Local-Only Privacy Policy**.
-* **1-File Rebrand Ready (`BrandConfig.java`):** All visible app names, wordmarks, and repository URLs are centralized in `BrandConfig.java` and `strings.xml` for effortless future renaming without breaking in-place updates.
-
----
-
-## Performance & Memory Architecture
-
-| Subsystem | Engineering Approach | Practical Impact |
+| Everyday Experience | Typical Heavy Browser | NOVA Browser v5.9 |
 | :--- | :--- | :--- |
-| **Cold Start** | Native Frame-1 UI render + off-thread hash init + lazy sleeping-tab restore | Instant app launch even with multiple saved tabs |
-| **Filter Database** | Pre-sorted 64-bit FNV-1a hashes memory-mapped off-heap (`MappedByteBuffer`) + off-heap iterative Heapsort | Supports up to **550,000 rules** using **0.0 MB JVM Heap** (~4 ms load) |
-| **RAM Enforcement** | 3-stage active 15 MB governor (`Soft Trim` -> `Tab Hibernation` -> `Eviction`) | Keeps JVM heap tightly capped under 15 MB during heavy browsing |
-| **Request Filtering** | Lock-free `ConcurrentHashMap` verdict cache + zero-allocation `fnv1a64Range()` + shared `ABORT_STREAM` | Minimal latency inside `shouldInterceptRequest` |
-| **UI & Rendering** | Pre-compiled `Path` vector drawables + zero-rebuild in-place modals + embedded 120Hz overlays | Smooth animations with zero modal flash or scroll stutter |
+| **App Memory Usage** | 150–400 MB+ (slows down other apps) | **Locked under 15 MB** (auto-sleeps unused tabs) |
+| **Ads & Pop-Ups** | Banners, redirects & YouTube ads everywhere | **Built-in Shield v7** (blocks ~400k+ ad & tracker rules) |
+| **Cookie Banners & Tracking Links** | Constant "Accept Cookies" pop-ups | **Auto-hidden & cleaned** before pages even load |
+| **Big File Downloads** | Single slow stream; breaks if paused | **4x Parallel Turbo Engine** with true Pause & Resume |
+| **PDFs, Music & Videos** | Forces you to download 3 separate apps | **Built-in PDF Maker/Reader, Music & Video Players** |
+| **Temporary Sign-Up Emails** | Hunt for sketchy websites | **Built-in 3-Server Temp Mail** with 1-tap OTP copy |
+| **Privacy & Trackers** | Built-in analytics & ad telemetry | **0 / 432 Trackers • Grade A Security** |
+
+---
+
+## Visual Tour
+
+```text
++-------------------------------------------------------------------+
+|  [Shield]  [ Search Google or enter URL...       (x) ]  [3]  [:]  |  <- Swipe URL bar to switch tabs!
++-------------------------------------------------------------------+
+|                                                                   |
+|                          NOVA BROWSER                             |
+|              Shield v7 • 398,629 Rules • 4x Turbo                 |
+|                                                                   |
+|         [ Search with Google or enter URL...     ( GO ) ]         |
+|                                                                   |
+|   +-----------------------------------------------------------+   |
+|   |   142 Blocked   |  3,208 Total  |  398k Rules  |  8 MB    |   |  <- Live Memory & Shield Stats
+|   +-----------------------------------------------------------+   |
+|                                                                   |
+|    [ Google ]    [ YouTube ]    [ Spotify ]    [ AdTest ]         |  <- Pin your own Favorite sites
+|    [ GitHub ]    [ ChatGPT ]    [ Reddit  ]    [ Speed  ]         |     or switch to iOS Safari layout
+|                                                                   |
+|       [ Customize Studio ]            [ Temp Mail ]               |
+|                                                                   |
+|   +-----------------------------------------------------------+   |
+|   | * UPDATE AVAILABLE (v5.9)   [ Patch Notes ] [ Update Now ]|   |  <- 1-tap direct in-app updates
+|   +-----------------------------------------------------------+   |
++-------------------------------------------------------------------+
+|    ( < )     ( > )     ( R )     ( Home )     ( * )     ( DL )    |  <- Auto-hides smoothly on articles
++-------------------------------------------------------------------+
+```
+
+---
+
+## Everything NOVA Can Do (In Plain English)
+
+### 1. Browse Without Ads, Pop-Ups, or Tracking (`NOVA Shield v7`)
+* **Blocks ~400,000+ Ads & Trackers (Up to 5.5 Lakh Capacity):** Automatically stops banner ads, redirect traps, scam pop-ups, and invisible trackers across the web using 6 live community lists (*HaGeZi Pro & Ultimate, OISD Big, StevenBlack, AdAway, Peter Lowe*).
+* **YouTube & Spotify Ad Filtering:** Strips YouTube ad data and auto-skips video ads when watching inside NOVA, and filters Spotify web ads.
+* **Three Simple Protection Levels:** Slide smoothly between **Standard** (best compatibility), **Strict** (adds pop-up killer, cookie banner hider, and link cleaner), and **Extreme** (adds anti-fingerprinting so websites can't identify your phone).
+* **No More "Accept Cookies" Walls:** Automatically hides annoying GDPR/cookie consent pop-ups.
+* **Clean Links Automatically:** Strips hidden tracking codes (`utm_source`, `fbclid`, `gclid`, etc.) when you open or share links.
+* **Site Controls:** If a shopping or banking site ever acts weird, tap **Trust Site** in one click. You can also block any custom domain yourself.
+
+---
+
+### 2. Make It Look & Feel Exactly How You Want (`Customization Studio`)
+* **Two Home Screen Styles:** Stick with the clean **NOVA Studio** dashboard, or switch to the **iOS Safari Start Page** complete with time-of-day greeting, rounded squircle Favorites, and a Safari-style Privacy Report card.
+* **Top or Bottom Address Bar:** Move the address bar to the bottom (just like Safari on iPhone) so you can reach everything with one thumb.
+* **6 Color Themes + 6 Accent Colors:** Switch live between *Obsidian Matte, AMOLED Carbon (Pure Black), Nordic Slate, Warm Titanium, Forest Matte,* and *Minimal Paper (Light)*, paired with *iOS Blue, Emerald, Amber, Rose,* or *Violet* accents.
+* **Your Own Wallpaper & Shortcuts:** Pick any photo from your gallery as your start page background (with Soft/Med/Deep dimming), pin your favorite websites, hide sections you don't need, and pick Sharp, Rounded, or Pill corners.
+* **Force Dark Mode for Bright Websites:** Turn blinding white webpages into comfortable dark mode with one tap.
+
+---
+
+### 3. Smooth Everyday Browsing & Gestures
+* **Instant Startup:** Opens immediately without freezing on a blank white screen, even if you left several tabs open yesterday.
+* **Smooth Reading Bars:** While scrolling long articles, the top and bottom bars tuck away cleanly without covering webpage buttons or making text jump.
+* **Quick One-Handed Gestures:**
+  * **Pull down** at the top of a page to refresh.
+  * **Swipe left or right** across the address bar to jump between tabs.
+  * **Tap the address bar** on any website for instant **Copy Link**, **Share**, and **Clear (`×`)** buttons.
+* **Visual 2-Column Tab Grid:** See previews of all your open tabs side-by-side, switch instantly, open **Private** tabs, or **Reopen** a tab you closed by accident.
+* **Works as Your Default Phone Browser:** Set NOVA as Android's Default Browser so links from WhatsApp, Gmail, and Telegram open straight in NOVA. Supports file uploads, fullscreen landscape YouTube videos, and opening apps like UPI/WhatsApp directly.
+
+---
+
+### 4. Built-In PDF Maker & PDF Reader (No Extra App Needed)
+* **Turn Any Webpage Into a PDF:** Save articles, receipts, or notes as a sharp selectable-text PDF via Print, or 1-tap direct-save straight to your Downloads folder.
+* **Turn Phone Photos Into a PDF:** Select multiple photos from your gallery and merge them into a neat multi-page A4 PDF offline.
+* **Built-In PDF Reader:** Open PDFs from websites or your phone with **pinch-to-zoom**, **double-tap zoom**, **Dark Invert Mode** (easy on the eyes at night), a **page slider**, **Jump to Page**, and 1-tap **Share**.
+
+---
+
+### 5. Built-In Music Player & Gesture Video Player
+* **Floating Music Player:** Play MP3/M4A/WAV audio files from your phone or downloads with a **Playlist Queue**, **Playback Speed (0.75x–2x)**, **Loop**, and a **Sleep Timer**. Tap **Minimize** to keep music playing in a tiny floating bar while you browse.
+* **Gesture Video Player:** Play downloaded or streamed videos fullscreen with smooth touch controls:
+  * **Swipe left side up/down** → Adjust screen brightness
+  * **Swipe right side up/down** → Adjust volume
+  * **Double-tap left or right** → Rewind or skip 10 seconds
+  * Includes **Rotate**, **Speed (0.5x–2x)**, **Loop**, and **Screen Lock** so accidental taps don't pause your movie.
+
+---
+
+### 6. 4x Faster Resumable Downloads (`NOVA 4x Turbo`)
+* **Splits Large Files Into 4 Streams:** Downloads big files up to 4× faster when the server supports multi-part connections, and keeps downloading in the background with a live notification bar.
+* **Real Pause & Resume:** Pause a 500 MB download and resume right where you left off—even across all 4 parallel chunks—with a smooth live speed & ETA readout.
+* **Saves Images & Organized Categories:** Long-press any web image to save it immediately. Browse your saved files neatly sorted into **All, APKs, Videos, Audio, Images, and PDFs**—tapping a PDF, song, or video opens it directly inside NOVA.
+
+---
+
+### 7. Built-In Temp Mail & 4-Mode Login Wall Bypass
+* **Instant Disposable Email (`Temp Mail`):** Need to sign up for a site without getting spam in your real inbox? Create a temporary email in one tap with automatic backup across **3 servers** (*Mail.tm → Mail.gw → Guerrilla Mail*). When an OTP arrives, NOVA highlights the **Verification Code** with a 1-tap **Copy** button.
+* **4-Mode Login & Pop-Up Bypass:** Stuck behind an annoying "Sign up to keep reading" blur or frozen scroll screen? Choose from 4 built-in reading tools (Overlay/Blur Killer, Fresh Google Referer Reload, No-JavaScript Mode, or Clean Reader View).
+
+---
+
+### 8. Direct 1-Tap Updates Inside the App
+Whenever a new version is released, a sleek emerald **Update Available** pill slides up inside NOVA:
+1. Tap the pill to read the full **Patch Notes**.
+2. Tap **Update Now** to download and install the signed update directly—no need to visit GitHub or uninstall the app.
+3. On the next launch, NOVA **automatically deletes the old downloaded installer file** so it never wastes your storage.
+
+---
+
+## How NOVA Stays Fast & Light
+
+```text
+  [ Webpage Request ]
+          |
+          v
+  +---------------------------+      0.0 MB App Heap!
+  |  Off-Heap Binary Shield   | ---> 398,000+ rules mapped directly from storage
+  |  (Checks in microseconds) |      Blocks ads/trackers BEFORE they download
+  +---------------------------+
+          |
+          v
+  +---------------------------+
+  |   15 MB Hard RAM Guard    |
+  |   11 MB -> Trim caches    | ---> Keeps your phone cool & lag-free
+  |   13 MB -> Sleep bg tabs  |      even with many tabs open
+  |   14 MB -> Evict old tabs |
+  +---------------------------+
+```
+
+* **Zero Trackers (0 / 432):** All bookmarks, history, themes, and filter lists stay strictly on your phone.
+* **Grade A Security:** Signed production release build, backups locked down, strict HTTPS by default, plus a smart fallback so old `http://`-only websites and local Wi-Fi router pages still open without blocking anyone.
 
 ---
 
 ## Download & Install
 
-Every commit to `main` automatically builds, signs with a persistent GitHub Secrets keystore, and publishes an installable APK with auto-incrementing `versionCode` for seamless in-place updates.
-
 <div align="center">
   <a href="https://github.com/shahalamlaskarofficial/Nova-Browser--advanced-/releases/latest">
-    <img src="https://img.shields.io/badge/Download%20Latest%20APK-NOVA%20Browser%20v5.6-0A84FF?style=for-the-badge&logo=android&logoColor=white" alt="Download Latest APK" />
+    <img src="https://img.shields.io/badge/Download%20Latest%20APK-NOVA%20Browser%20v5.9-0A84FF?style=for-the-badge&logo=android&logoColor=white" alt="Download Latest APK" />
   </a>
 </div>
 
-1. Tap **Download Latest APK** above (or open **[Releases](../../releases)**).
-2. Under **Assets**, download **`NOVA-Browser-v5.6.apk`**.
-3. Open the `.apk` and tap **Install** or **Update**.
-4. Once installed, all future updates can be installed directly inside the browser via the floating **Update** pill without visiting GitHub.
-
----
-
-## Project Structure
-
-```text
-Nova-Browser--advanced-/
-├── .github/workflows/
-│   └── build-apk.yml                         # Auto-unzip CI/CD, Secrets signing & Releases
-├── app/
-│   ├── build.gradle                          # SDK 34, persistent signing & baked build tags
-│   └── src/main/
-│       ├── AndroidManifest.xml               # Default browser intents, OTA FileProvider & Service
-│       ├── res/
-│       │   ├── drawable/
-│       │   │   ├── ping.png                  # High-res 512px Chrome x Safari emblem
-│       │   │   ├── ic_nova_bg.xml            # Adaptive icon white canvas background
-│       │   │   └── ic_nova_monochrome.xml    # Android 13+ Material You monochrome icon
-│       │   ├── drawable-nodpi/
-│       │   │   └── ic_nova_fg.png            # Adaptive icon safe-zone foreground layer
-│       │   ├── mipmap-anydpi-v26/
-│       │   │   └── ic_launcher_nova.xml      # Adaptive launcher icon definition
-│       │   ├── mipmap-xxxhdpi/
-│       │   │   └── ic_launcher_nova.png      # Legacy Android launcher icon fallback
-│       │   ├── layout/
-│       │   │   └── activity_main.xml         # Adaptive bars, pull-to-refresh, overlays & dock
-│       │   ├── values/
-│       │   │   └── strings.xml               # Launcher app_name resource
-│       │   └── xml/
-│       │       └── file_paths.xml            # FileProvider paths for direct OTA installs
-│       └── java/com/nova/browser/
-│           ├── BrandConfig.java              # Centralized app branding & GitHub OTA endpoints
-│           ├── MainActivity.java             # Core browser, Shield v7, 15MB Guard, UI & OTA
-│           └── DownloadService.java          # 4x parallel foreground downloader & MediaStore
-├── build.gradle                              # Root Gradle plugin configuration
-├── gradle.properties                         # AndroidX & JVM build flags
-└── settings.gradle                           # Repository setup
-```
+1. Tap **Download Latest APK** above (or go to **[Releases](../../releases)**).
+2. Download **`NOVA-Browser-v5.9.apk`** from **Assets**.
+3. Tap the downloaded file and select **Install** (or **Update**).
+4. Complete the quick 4-step setup tour—after that, all future updates install right inside the browser with one tap.
 
 ---
 
 ## Developer & Contact
 
-NOVA Browser is built and maintained as an independent, zero-tracking Android browser project with regular updates delivered directly via in-app OTA releases.
-
-<p>
-  <a href="https://github.com/shahalamlaskarofficial">
-    <img src="https://img.shields.io/badge/GitHub-@shahalamlaskarofficial-181717?style=for-the-badge&logo=github&logoColor=white" alt="GitHub Profile" />
-  </a>
-  <a href="mailto:shahalamlaskar.official@gmail.com">
-    <img src="https://img.shields.io/badge/Email-Shah%20Alam%20Laskar-0A84FF?style=for-the-badge&logo=gmail&logoColor=white" alt="Email Developer" />
-  </a>
-  <a href="https://github.com/shahalamlaskarofficial/Nova-Browser--advanced-/releases">
-    <img src="https://img.shields.io/badge/OTA%20Channel-GitHub%20Releases-34D399?style=for-the-badge&logo=githubactions&logoColor=041E12" alt="GitHub Releases" />
-  </a>
-</p>
-
 * **Developer:** Shah Alam Laskar
 * **Email:** [shahalamlaskar.official@gmail.com](mailto:shahalamlaskar.official@gmail.com)
-* **Privacy Pledge:** All browsing history, bookmarks, preferences, and filter databases stay strictly on your device—zero developer analytics or tracking SDKs.
+* **GitHub:** [@shahalamlaskarofficial](https://github.com/shahalamlaskarofficial)
+* **Works On:** Android 7.0 through Android 16 (No PC, no subscriptions, no trackers)
